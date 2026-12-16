@@ -1,13 +1,27 @@
-/* Guarda o app no aparelho para abrir sem internet. Mudou a versão -> troca o cache. */
-const CACHE = 'pd1312-v0.6.1';
+/* Guarda o app no aparelho para abrir sem internet. Mudou a versão -> troca o cache.
+   config.js (ID do Google) e index.html: busca primeiro na internet e, sem internet, usa a cópia guardada.
+   Assim, mudar o config.js no GitHub vale na próxima abertura com internet, sem precisar de versão nova. */
+const CACHE = 'pd1312-v0.6.2';
 const ARQUIVOS = ['./', 'index.html', 'estilo.css', 'config.js', 'app.js', 'impressao.js', 'rdo.js', 'qrcode.js', 'manifest.json', 'icone.svg', 'icone-192.png', 'icone-512.png'];
-self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(ARQUIVOS))); self.skipWaiting(); });
+const REDE_PRIMEIRO = /\/(config\.js|index\.html)?$/;
+self.addEventListener('install', e => {
+  e.waitUntil(caches.open(CACHE).then(c => c.addAll(ARQUIVOS.map(a => new Request(a, { cache: 'reload' })))));
+  self.skipWaiting();
+});
 self.addEventListener('activate', e => {
   e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))));
   self.clients.claim();
 });
 self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET') return;
-  if (new URL(e.request.url).origin !== self.location.origin) return;   // login Google: sempre da rede, nunca do cache
+  const url = new URL(e.request.url);
+  if (url.origin !== self.location.origin) return;   // login Google: sempre da rede, nunca do cache
+  if (REDE_PRIMEIRO.test(url.pathname)) {
+    e.respondWith(fetch(e.request, { cache: 'no-cache' }).then(r => {
+      if (r.ok) { const c = r.clone(); caches.open(CACHE).then(k => k.put(e.request, c)); }
+      return r;
+    }).catch(() => caches.match(e.request, { ignoreSearch: true })));
+    return;
+  }
   e.respondWith(caches.match(e.request, { ignoreSearch: true }).then(r => r || fetch(e.request)));
 });
