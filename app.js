@@ -4,7 +4,7 @@
    Tudo fica no aparelho (IndexedDB). Nada é enviado pela internet nesta versão. */
 'use strict';
 
-const VERSAO = '0.6.2';
+const VERSAO = '0.7.0';
 const HORARIO_PADRAO = { inicio: '07:00', almoco_inicio: '12:00', almoco_fim: '13:00', termino: '17:00' };
 const HORAS_CHUVA = Array.from({ length: 24 }, (_, i) => (6 + i) % 24);
 const LIMITE_PALAVRAS = 5000, LIMITE_CARACTERES = 32000;
@@ -102,7 +102,7 @@ const refPD = p => ({ pd_numero: p.numero, pd_versao: p.versao, codigo: p.codigo
 const E = {
   listas: null, usuario: null, aparelho: '', data: hojeISO(), pds: [],
   pd: null, passo: 0, filtroEnc: '', buscaPessoa: '', frenteSel: 1, tela: 'inicio',
-  cad: new Map(), google: null, pedido: null, conf: new Map(), confPD: '',
+  cad: new Map(), google: null, pedido: null, conf: new Map(), confPD: '', confNuvem: new Set(), confDias: null, confBusca: '',
 };
 
 async function carregar() {
@@ -203,7 +203,7 @@ function encarregadosSoNaBase() {
 function ir(tela) { E.tela = tela; desenhar(); window.scrollTo(0, 0); }
 
 function desenhar() {
-  if (!E.listas && E.tela !== 'config') E.tela = 'semlistas';
+  if (!E.listas && E.tela !== 'config') E.tela = Nuvem.ligada() ? 'login' : 'semlistas';
   else if (E.listas && (!E.usuario || !usuarioValido(E.usuario, E.data)) && !['config', 'verificar'].includes(E.tela)) E.tela = 'login';
   const t = E.tela;
   document.body.classList.toggle('modo-impressao', t === 'impressao' || t === 'rdo' || t === 'confpd');
@@ -221,7 +221,7 @@ function telaSemListas() {
   $('#tela').innerHTML = `<div class="card vazio"><p><b>Primeiro passo:</b> carregar as listas da obra.</p>
     <p class="muted">No PC, rode “3 - Gerar listas”. Depois toque abaixo e escolha o arquivo <b>listas.json</b> no OneDrive.</p>
     <button class="bt prim grande" id="btListas">Atualizar listas</button></div><div class="versao">versão ${VERSAO}</div>`;
-  $('#btListas').onclick = () => $('#arqListas').click();
+  $('#btListas').onclick = atualizarListas;
 }
 
 /* Login (v0.6.0): conta Google (Gmail) do celular da empresa + autorização do ADMIN.
@@ -293,17 +293,36 @@ async function entrarComo(u, extra = {}) {
   await BD.apagar('cfg', 'pedido_acesso'); E.pedido = null;
   await registrar('login', { detalhe: extra.metodo === 'google' ? 'Google' : 'modo teste' });
   E.google = null; aviso('Bem-vindo, ' + u.nome); ir('inicio');
+  Nuvem.enviarPendentes();
 }
 
 async function respostaGoogle(resp) {
   try {
     const g = await validarTokenGoogle(resp?.credential);
     E.google = g;
+    if (Nuvem.ligada()) return await entrarPelaNuvem(g, resp.credential);
     const s = situacaoEmail(g.email);
     if (s.st === 'ok') return entrarComo(s.u, { metodo: 'google', google_sub: g.sub });
     await registrar('login_negado', { email: g.email, detalhe: s.st === 'novo' ? 'e-mail sem autorização' : (s.motivo || 'fora do período') });
     desenhar();
-  } catch (e) { aviso('Entrada não concluída: ' + emPortugues(e, 'não consegui conferir a conta Google. Tente de novo.'), 5000); }
+  } catch (e) { aviso('Entrada não concluída: ' + emPortugues(e, 'não consegui conferir a conta Google. Tente de novo.'), 5000); desenhar(); }
+}
+
+/* com nuvem: quem decide é a nuvem (lê o listas.json mais novo); as listas descem junto */
+async function entrarPelaNuvem(g, token) {
+  aviso('Conferindo o acesso na nuvem…', 8000);
+  const j = await Nuvem.chamar('entrar', { id_token: token });
+  g.token = token;
+  if (j.situacao !== 'ok') {
+    E.google = { ...g, nuvem: { st: j.situacao, motivo: j.motivo || '', quando: j.quando || '' } };
+    await registrar('login_negado', { email: g.email, detalhe: j.situacao === 'novo' ? 'e-mail sem autorização' : (j.motivo || 'fora do período') });
+    aviso(j.situacao === 'novo' ? 'Este e-mail ainda não tem acesso' : 'Acesso bloqueado', 2500); desenhar(); return;
+  }
+  // sessão provisória só para baixar as listas; a definitiva fica gravada no entrarComo
+  E.usuario = { ...j.usuario, metodo: 'google', sessao: j.sessao, sessao_expira: j.expira, entrou_em: new Date().toISOString() };
+  try { await Nuvem.baixarListas(); }
+  catch (e) { if (!E.listas) { E.usuario = null; throw e; } aviso('Entrou, mas as listas não baixaram: ' + emPortugues(e, 'tente de novo'), 4000); }
+  return entrarComo(j.usuario, { metodo: 'google', google_sub: g.sub, sessao: j.sessao, sessao_expira: j.expira });
 }
 
 async function enviarPedidoAcesso() {
@@ -311,6 +330,19 @@ async function enviarPedidoAcesso() {
   const nome = $('#inPedNome').value.trim(), obs = $('#inPedObs').value.trim();
   if (nome.split(/\s+/).length < 2) { aviso('Escreva o nome completo'); return; }
   const agora = new Date().toISOString();
+  if (Nuvem.ligada()) {
+    try {
+      const j = await Nuvem.chamar('pedido', { id_token: g.token, nome, observacao: obs.slice(0, 300) });
+      if (j.situacao === 'ok') { aviso('Você já está autorizado: entre de novo.'); E.google = null; desenhar(); return; }
+      E.pedido = { email: g.email, nome, pedido_em: agora, arquivo: j.arquivo || '(já enviado há menos de 1 hora)', nuvem: true };
+      await BD.gravar('cfg', E.pedido, 'pedido_acesso');
+      aviso('Pedido enviado ao administrador pela nuvem.', 4000); desenhar();
+    } catch (e) {
+      aviso('Pedido não enviado: ' + emPortugues(e, 'tente de novo'), 5000);
+      if (e.codigo === 'token') { E.google = null; desenhar(); }
+    }
+    return;
+  }
   const pedido = { formato: 'PD-1312-PEDIDO-ACESSO', versao_app: VERSAO, pedido_em: agora, email: g.email, nome_google: g.nome,
     nome_informado: nome, observacao: obs.slice(0, 300), aparelho: E.aparelho || '', google_sub: g.sub };
   const quando = agora.replace(/[-:T]/g, '').slice(0, 12);
@@ -329,42 +361,45 @@ async function enviarPedidoAcesso() {
 function telaLogin() {
   $('#titulo').textContent = 'Entrar'; $('#subtitulo').textContent = 'Parte Diária 1312';
   if (!loginGoogleLigado()) return telaLoginTeste();
-  const g = E.google, s = g ? situacaoEmail(g.email) : null;
-  const ped = E.pedido;
+  const g = E.google, s = g ? (g.nuvem || situacaoEmail(g.email)) : null;
+  const ped = E.pedido, nuv = Nuvem.ligada();
   let corpo;
   if (g && s.st === 'novo') {
     const jaPediu = ped && ped.email === g.email;
     corpo = `<div class="alerta ATENCAO"><b>${esc(g.email)}</b> ainda não tem acesso ao app.</div>
-      ${jaPediu ? `<div class="alerta OK">Pedido gerado em ${esc(agoraBR(ped.pedido_em))} (${esc(ped.arquivo)}).
-        Aguarde o administrador autorizar e depois toque em <b>Atualizar listas</b> e entre de novo.</div>` : ''}
+      ${jaPediu ? `<div class="alerta OK">Pedido ${nuv ? 'enviado' : 'gerado'} em ${esc(agoraBR(ped.pedido_em))}${nuv ? '' : ` (${esc(ped.arquivo)})`}.
+        Aguarde o administrador autorizar e depois ${nuv ? 'toque em <b>Já fui autorizado: entrar</b>' : 'toque em <b>Atualizar listas</b> e entre de novo'}.</div>` : ''}
       <label class="campo" for="inPedNome">Seu nome completo</label>
       <input type="text" id="inPedNome" value="${esc(jaPediu ? ped.nome : g.nome)}" autocomplete="name">
       <label class="campo" for="inPedObs">Função / observação (opcional)</label>
       <input type="text" id="inPedObs" maxlength="300" placeholder="ex.: apontador da frente Decantador">
       <button class="bt prim grande" id="btPedir" style="margin-top:10px">${jaPediu ? 'Gerar o pedido de novo' : 'Pedir acesso ao administrador'}</button>
-      <p class="mini">O pedido é um arquivo pequeno (nome, e-mail, aparelho). Salve na <b>mesma pasta do OneDrive</b> onde vão as PDs.
+      <p class="mini">${nuv ? 'O pedido (nome, e-mail, aparelho) vai direto para o administrador pela nuvem.'
+        : 'O pedido é um arquivo pequeno (nome, e-mail, aparelho). Salve na <b>mesma pasta do OneDrive</b> onde vão as PDs.'}
         Quem autoriza: ${esc(CONFIG_LOGIN.contato_admin || 'o administrador')}.</p>
-      <button class="bt" id="btAtuListas" style="margin-top:8px">Já fui autorizado: Atualizar listas</button>
+      ${nuv ? '<button class="bt" id="btOutra2" style="margin-top:8px">Já fui autorizado: entrar</button>'
+        : '<button class="bt" id="btAtuListas" style="margin-top:8px">Já fui autorizado: Atualizar listas</button>'}
       <button class="bt" id="btOutra" style="margin-top:8px">Entrar com outra conta</button>`;
   } else if (g && (s.st === 'recusado' || s.st === 'periodo')) {
     corpo = `<div class="alerta BLOQUEIA"><b>${esc(g.email)}</b>: ${s.st === 'periodo' ? 'acesso fora do período liberado no cadastro ADMIN'
       : esc(s.motivo) + (s.quando ? ' em ' + esc(br(s.quando)) : '')}. Fale com ${esc(CONFIG_LOGIN.contato_admin || 'o administrador')}.</div>
-      <button class="bt" id="btAtuListas" style="margin-top:8px">Atualizar listas</button>
+      ${nuv ? '' : '<button class="bt" id="btAtuListas" style="margin-top:8px">Atualizar listas</button>'}
       <button class="bt" id="btOutra" style="margin-top:8px">Entrar com outra conta</button>`;
   } else {
     corpo = `<p>Entre com a <b>conta Google (Gmail) deste celular da empresa</b>.</p>
       ${E.usuario?.metodo === 'google' && !usuarioValido(E.usuario, E.data) ? `<p class="mini">A entrada vale só no dia: entre de novo hoje.</p>` : ''}
       <div id="gBotao" class="g-botao"><span class="muted">Carregando o botão do Google…</span></div>
-      <p class="mini">Precisa de internet só nesta hora. Depois o app funciona o dia todo sem internet.
+      <p class="mini">Precisa de internet só nesta hora. Depois o app funciona o dia todo sem internet${nuv ? ' (as PDs sobem para a nuvem quando houver sinal)' : ''}.
         Primeiro acesso: o app mostra “Pedir acesso” e o administrador autoriza.</p>
       ${ped ? `<div class="alerta OK">Pedido de acesso de ${esc(ped.email)} enviado em ${esc(agoraBR(ped.pedido_em))}: aguardando o administrador.</div>
-      <button class="bt" id="btAtuListas" style="margin-top:8px">Atualizar listas</button>` : ''}`;
+      ${nuv ? '' : '<button class="bt" id="btAtuListas" style="margin-top:8px">Atualizar listas</button>'}` : ''}`;
   }
   $('#tela').innerHTML = `<div class="card">${corpo}</div><div class="versao">versão ${VERSAO}</div>`;
   const on = (id, fn) => { const el = $('#' + id); if (el) el.onclick = fn; };
   on('btPedir', enviarPedidoAcesso);
   on('btAtuListas', () => $('#arqListas').click());
   on('btOutra', () => { E.google = null; try { google.accounts.id.disableAutoSelect(); } catch (e) { /* sem GSI */ } desenhar(); });
+  on('btOutra2', () => { E.google = null; desenhar(); });
   if (!$('#gBotao')) return;
   carregarGSI().then(() => {
     const el = $('#gBotao'); if (!el) return;
@@ -395,7 +430,7 @@ function telaLoginTeste() {
 function pdDe(data, enc) { return E.pds.find(p => p.id === chave(data, enc)); }
 function seloPD(p) {
   if (!p) return '<span class="selo pend">pendente</span>';
-  if (p.status === 'salva') return `<span class="selo ok">✓ lançada${p.versao > 1 ? ' v' + p.versao : ''}${p.impressoes?.some(i => i.versao === p.versao) ? ' · impressa' : ''}</span>`;
+  if (p.status === 'salva') return `<span class="selo ok">✓ lançada${p.versao > 1 ? ' v' + p.versao : ''}${p.impressoes?.some(i => i.versao === p.versao) ? ' · impressa' : ''}${Nuvem.ligada() ? (p.exportado_em ? ' · ☁' : ' · ⏳') : ''}</span>`;
   return p.versao ? '<span class="selo erro">alterada – salvar</span>' : '<span class="selo rasc">rascunho</span>';
 }
 
@@ -450,14 +485,20 @@ function telaInicio() {
         ${soBase.slice(0, 8).map(x => esc(x.nome) + (x.funcao ? ' – ' + esc(x.funcao) : '')).join(' · ')}</p>` : ''}
     </div>
     <div class="card">
+      ${Nuvem.html()}
       <button class="bt grande" id="btImprTodas" ${doDia.length ? '' : 'disabled'}>Imprimir PDs do dia (${doDia.length})</button>
       <button class="bt grande" id="btRDOTodas" style="margin-top:8px" ${doDia.length ? '' : 'disabled'}>RDO do dia com fotos (${doDia.length})</button>
       <p class="mini">Imprimir e RDO são opcionais. O que vai para a planilha é a PD <b>salva</b> e exportada.</p>
-      <button class="bt grande prim" id="btExportar" style="margin-top:8px">Exportar dia (${br(E.data)})</button>
-      <p class="mini">Exportar: gera o arquivo do dia (e o das fotos, se houver) e abre o “Compartilhar” (OneDrive › ENTRADA). No piloto o envio será automático.</p>
+      ${Nuvem.ligada() ? `<button class="bt grande prim" id="btNuvem" style="margin-top:8px">☁ Enviar para a nuvem agora</button>
+      <p class="mini">A PD salva já sobe sozinha. Este botão só força o envio (ex.: depois de ficar sem sinal).</p>
+      <details><summary class="mini">Sem internet por muito tempo? Exportar arquivo</summary>
+        <button class="bt" id="btExportar" style="margin-top:8px">Exportar dia em arquivo (${br(E.data)})</button>
+        <p class="mini">Gera o arquivo e abre o “Compartilhar” (mande para o administrador).</p></details>`
+      : `<button class="bt grande prim" id="btExportar" style="margin-top:8px">Exportar dia (${br(E.data)})</button>
+      <p class="mini">Exportar: gera o arquivo do dia (e o das fotos, se houver) e abre o “Compartilhar” (OneDrive › ENTRADA).</p>`}
       <button class="bt grande" id="btListas">Atualizar listas</button>
       ${(E.listas.gerado_em || '').slice(0, 10) < hojeISO() ? `<div class="alerta ATENCAO">As listas são de ${esc(br(E.listas.gerado_em))}. Admitidos e demitidos
-        mudam todo dia: toque em “Atualizar listas” (o PC gera um listas.json novo toda manhã).</div>` : ''}
+        mudam todo dia: toque em “Atualizar listas”${Nuvem.ligada() ? ' (o app busca na nuvem)' : ' (o PC gera um listas.json novo toda manhã)'}.</div>` : ''}
       <p class="mini">Listas de ${esc(br(E.listas.gerado_em) + ' ' + (E.listas.gerado_em || '').slice(11, 16))} ·
         Base de efetivo até ${esc(br(E.listas.data_base) || '—')} · ${E.listas.pessoas?.length || 0} pessoas</p>
     </div>
@@ -471,9 +512,11 @@ function telaInicio() {
     abrirPD(n);
   });
   $('#btExportar').onclick = exportarDia;
+  const bn = $('#btNuvem'); if (bn) bn.onclick = () => Nuvem.enviarPendentes(true);
+  Nuvem.ligarEstado();
   $('#btImprTodas').onclick = () => imprimir(doDia.map(p => p.id));
   $('#btRDOTodas').onclick = () => abrirRDO(doDia.map(p => p.id));
-  $('#btListas').onclick = () => $('#arqListas').click();
+  $('#btListas').onclick = atualizarListas;
 }
 
 /* ------------------------------------------------------------------ pré-lista */
@@ -1038,8 +1081,9 @@ async function salvarPD(imprimirDepois = false) {
   delete p.exportado_em;
   await salvarRascunho(p);
   await registrar('salvar', refPD(p));
-  aviso(`PD salva (versão ${p.versao}) · código ${p.codigo}`);
+  aviso(`PD salva (versão ${p.versao}) · código ${p.codigo}${Nuvem.ligada() ? ' · enviando para a nuvem' : ''}`);
   if (imprimirDepois) imprimir([p.id]); else desenhar();
+  Nuvem.enviarPendentes();
 }
 
 /* ------------------------------------------------------------------ exportar dia */
@@ -1050,40 +1094,62 @@ function pdParaExportar(p) {
   return x;
 }
 const b64 = blob => new Promise((ok, erro) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = () => erro(r.error); r.readAsDataURL(blob); });
-async function exportarDia() {
-  const doDia = E.pds.filter(p => p.data === E.data && p.status === 'salva');
-  const rasc = E.pds.filter(p => p.data === E.data && p.status !== 'salva').length;
-  if (!doDia.length) { aviso('Nenhuma PD salva em ' + br(E.data)); return; }
-  if (rasc && !confirm(`${rasc} PD(s) ainda em rascunho não vão no arquivo. Exportar as ${doDia.length} salvas?`)) return;
+/* monta o arquivo do dia (o mesmo formato do Compartilhar e da nuvem).
+   soPendentes = só as PDs salvas ainda não enviadas (nuvem). Devolve null se não houver nada. */
+const apArquivo = () => (norm(E.aparelho).replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '') || 'CELULAR').slice(0, 60);
+const carimbo = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().replace(/[-:T]/g, '').slice(0, 14); };   // hora local
+async function montarExportacao(data, soPendentes = false) {
+  const pdsDia = E.pds.filter(p => p.data === data && p.status === 'salva' && (!soPendentes || !p.exportado_em));
+  if (!pdsDia.length) return null;
   const agora = new Date().toISOString();
-  const ap = norm(E.aparelho).replace(/[^A-Z0-9]+/g, '-');
-  // fotos ainda não enviadas das PDs do dia (arquivo separado: o arquivo da PD continua leve)
-  const fotos = [];
-  for (const p of doDia) for (const f of await fotosDaPD(p.id)) if (!f.exportada_em) fotos.push([p, f]);
-  await registrar('exportar', { data_pd: E.data, detalhe: `${doDia.length} PD(s), ${fotos.length} foto(s)` });
+  await registrar(soPendentes ? 'enviar_nuvem' : 'exportar', { data_pd: data, detalhe: `${pdsDia.length} PD(s)` });
   const registro = ((await BD.todos('log')) || []).filter(r => !r.exportado_em);
   const pds = [];
-  for (const p of doDia) {
+  for (const p of pdsDia) {
     const x = pdParaExportar(p);
     x.fotos = (await fotosDaPD(p.id)).map(f => ({ sha256: f.sha, frente_n: f.frente_n, legenda: f.legenda, tirada_em: f.tirada_em }));
     pds.push(x);
   }
-  const conteudo = { formato: 'PD-1312', versao_app: VERSAO, aparelho: E.aparelho, usuario: E.usuario, exportado_em: agora,
-    data: E.data, listas_de: E.listas?.gerado_em || '', pds, registro: registro.map(r => { const c = { ...r }; delete c.id; return c; }) };
-  const nome = `PD_${E.data}_${ap}.json`;
-  const arqs = [new File([JSON.stringify(conteudo, null, 1)], nome, { type: 'application/json' })];
+  const u = E.usuario || {};
+  const conteudo = { formato: 'PD-1312', versao_app: VERSAO, aparelho: E.aparelho,
+    usuario: { nome: u.nome || '', email: u.email || '', perfil: u.perfil || '', metodo: u.metodo || '' },   // sem a sessão da nuvem
+    exportado_em: agora, data, listas_de: E.listas?.gerado_em || '', pds,
+    registro: registro.map(r => { const c = { ...r }; delete c.id; delete c.exportado_em; return c; }) };
+  const nome = soPendentes ? `PD_${data}_${apArquivo()}_${carimbo()}.json` : `PD_${data}_${apArquivo()}.json`;
+  return { nome, conteudo, pds: pdsDia.map(p => ({ id: p.id, salvo_em: p.salvo_em })), registro };
+}
+async function itemFoto(p, f) {
+  return { pd_numero: p.numero, pd_versao: p.versao, data: p.data, encarregado: p.encarregado,
+    frente_n: f.frente_n, frente: p.frentes.find(x => x.n === f.frente_n)?.frente || '', legenda: f.legenda, origem: f.origem,
+    tirada_em: f.tirada_em, anexada_em: f.anexada_em, por: f.por, sha256: f.sha, bytes: f.bytes, largura: f.largura, altura: f.altura,
+    tipo: 'image/jpeg', base64: await b64(f.blob) };
+}
+async function pacoteFoto(p, f) {   // nuvem: 1 foto por arquivo (envio leve, mesmo formato FOTOS_)
+  const conteudo = JSON.stringify({ formato: 'PD-1312-FOTOS', versao_app: VERSAO, aparelho: E.aparelho, exportado_em: new Date().toISOString(),
+    data: p.data, fotos: [await itemFoto(p, f)] });
+  return { nome: `FOTOS_${p.data}_${apArquivo()}_${carimbo()}_${f.sha.slice(0, 8).toLowerCase()}.json`, conteudo };
+}
+
+async function exportarDia() {
+  const rasc = E.pds.filter(p => p.data === E.data && p.status !== 'salva').length;
+  if (!E.pds.some(p => p.data === E.data && p.status === 'salva')) { aviso('Nenhuma PD salva em ' + br(E.data)); return; }
+  const doDia = E.pds.filter(p => p.data === E.data && p.status === 'salva');
+  if (rasc && !confirm(`${rasc} PD(s) ainda em rascunho não vão no arquivo. Exportar as ${doDia.length} salvas?`)) return;
+  // fotos ainda não enviadas das PDs do dia (arquivo separado: o arquivo da PD continua leve)
+  const fotos = [];
+  for (const p of doDia) for (const f of await fotosDaPD(p.id)) if (!f.exportada_em) fotos.push([p, f]);
+  const pk = await montarExportacao(E.data, false);
+  const agora = pk.conteudo.exportado_em;
+  const arqs = [new File([JSON.stringify(pk.conteudo, null, 1)], pk.nome, { type: 'application/json' })];
   if (fotos.length) {
     aviso('Preparando fotos...');
     const lista = [];
-    for (const [p, f] of fotos) lista.push({ pd_numero: p.numero, pd_versao: p.versao, data: p.data, encarregado: p.encarregado,
-      frente_n: f.frente_n, frente: p.frentes.find(x => x.n === f.frente_n)?.frente || '', legenda: f.legenda, origem: f.origem,
-      tirada_em: f.tirada_em, anexada_em: f.anexada_em, por: f.por, sha256: f.sha, bytes: f.bytes, largura: f.largura, altura: f.altura,
-      tipo: 'image/jpeg', base64: await b64(f.blob) });
+    for (const [p, f] of fotos) lista.push(await itemFoto(p, f));
     arqs.push(new File([JSON.stringify({ formato: 'PD-1312-FOTOS', versao_app: VERSAO, aparelho: E.aparelho, exportado_em: agora, data: E.data, fotos: lista })],
-      `FOTOS_${E.data}_${ap}.json`, { type: 'application/json' }));
+      `FOTOS_${E.data}_${apArquivo()}.json`, { type: 'application/json' }));
   }
   let ok = false;
-  try { if (navigator.canShare && navigator.canShare({ files: arqs })) { await navigator.share({ files: arqs, title: nome }); ok = true; } }
+  try { if (navigator.canShare && navigator.canShare({ files: arqs })) { await navigator.share({ files: arqs, title: pk.nome }); ok = true; } }
   catch (e) { if (e.name === 'AbortError') { aviso('Exportação cancelada'); return; } }
   if (!ok) for (const arq of arqs) {
     const a = document.createElement('a'); a.href = URL.createObjectURL(arq); a.download = arq.name; document.body.appendChild(a); a.click(); a.remove();
@@ -1091,8 +1157,8 @@ async function exportarDia() {
   }
   for (const p of doDia) { p.exportado_em = agora; await BD.gravar('pds', p); }
   for (const [, f] of fotos) { f.exportada_em = agora; await BD.gravar('fotos', f); }
-  for (const r of registro) { r.exportado_em = agora; await BD.gravar('log', r); }
-  aviso(`${doDia.length} PD(s)${fotos.length ? ` e ${fotos.length} foto(s)` : ''} exportadas em ${nome}`, 4000);
+  for (const r of pk.registro) { r.exportado_em = agora; await BD.gravar('log', r); }
+  aviso(`${doDia.length} PD(s)${fotos.length ? ` e ${fotos.length} foto(s)` : ''} exportadas em ${pk.nome}`, 4000);
 }
 
 /* ------------------------------------------------------------------ impressão */
@@ -1172,7 +1238,20 @@ function telaVerificar() {
    O ADMIN não lança nem altera PD. Ele abre os arquivos PD_....json que os apontadores exportaram
    (OneDrive › ENTRADA) e vê, para o dia: o que chegou, o que falta, quem lançou, se o código confere
    e os alertas de cada PD. Os arquivos ficam só na memória (fechou o app, sumiram). */
-async function lerArquivosConferencia(files) {
+/* ADMIN com nuvem: busca as PDs do dia (e a lista de dias com PD) – só leitura, nada fica guardado no aparelho */
+async function buscarConfNuvem(data, mostrar = true) {
+  if (!Nuvem.sessao()) { aviso('A entrada de hoje venceu: entre de novo com o Google', 4000); return; }
+  E.confBusca = data; if (E.tela === 'inicio') desenhar();
+  try {
+    const j = await Nuvem.chamar('pds', { sessao: Nuvem.sessao(), data, dias: 30 });
+    E.confNuvem.add(data); E.confDias = j.dias || {};
+    E.confBusca = '';
+    if (j.arquivos.length) await lerArquivosConferencia(j.arquivos.map(a => ({ name: a.nome, text: async () => a.conteudo })), 'nuvem');
+    else { if (mostrar) aviso(`Nenhuma PD de ${br(data)} na nuvem`, 2500); desenhar(); }
+  } catch (e) { E.confBusca = ''; E.confNuvem.add(data); aviso('Não buscou: ' + emPortugues(e, 'tente de novo'), 4000); desenhar(); }
+}
+
+async function lerArquivosConferencia(files, origem = 'arquivo') {
   let n = 0, ruins = [];
   for (const f of files) {
     try {
@@ -1192,7 +1271,7 @@ async function lerArquivosConferencia(files) {
       }
     } catch (e) { ruins.push(f.name); }
   }
-  await registrar('conferencia', { detalhe: `${files.length} arquivo(s), ${n} PD(s)` });
+  await registrar('conferencia', { detalhe: `${origem}: ${files.length} arquivo(s), ${n} PD(s)` });
   aviso(`${n} PD(s) carregada(s) para conferência${ruins.length ? ` · ${ruins.length} arquivo(s) ignorado(s)` : ''}`, 3500);
   desenhar();
 }
@@ -1201,7 +1280,9 @@ function telaConferencia() {
   $('#titulo').textContent = 'Conferência (ADMIN)';
   $('#subtitulo').textContent = `${E.usuario.nome} · só confere, não lança`;
   const doDia = [...E.conf.values()].filter(p => p.data === E.data).sort((a, b) => norm(a.encarregado).localeCompare(norm(b.encarregado)));
-  const datas = [...new Set([...E.conf.values()].map(p => p.data))].sort().reverse();
+  const nuv = Nuvem.ligada();
+  const datas = [...new Set([...E.conf.values()].map(p => p.data).concat(Object.keys(E.confDias || {})))].sort().reverse().slice(0, 30);
+  if (nuv && !E.confNuvem.has(E.data) && E.confBusca !== E.data && Nuvem.sessao()) setTimeout(() => buscarConfNuvem(E.data, false), 0);
   const com = new Set(doDia.map(p => norm(p.encarregado)));
   const esperados = (E.listas?.esperados?.length ? E.listas.esperados : (E.listas?.encarregados || []).filter(e => e.na_base !== false).map(e => e.nome))
     .map(e => typeof e === 'string' ? e : e.nome).filter(Boolean);
@@ -1217,16 +1298,23 @@ function telaConferencia() {
     <div class="card">
       <label class="campo" for="inData">Dia</label>
       <input type="date" id="inData" value="${E.data}">
-      ${datas.length > 1 ? `<p class="mini">Dias nos arquivos abertos: ${datas.map(d => `<a href="#" data-dia="${d}">${br(d)}</a>`).join(' · ')}</p>` : ''}
-      <div class="placar">${dataLonga(E.data)}: ${doDia.length} PD(s) recebida(s)<small>${faltam.length} encarregado(s) esperado(s) sem PD nos arquivos</small></div>
-      <button class="bt prim grande" id="btAbrirConf" style="margin-top:8px">Abrir arquivos das PDs (OneDrive › ENTRADA)</button>
-      <p class="mini">Escolha um ou vários PD_....json. O app só lê: nada é alterado, e ao fechar o app os dados somem do aparelho.
+      ${datas.length > 1 ? `<p class="mini">${nuv ? 'Dias com PD na nuvem (últimos 30 dias)' : 'Dias nos arquivos abertos'}:
+        ${datas.map(d => `<a href="#" data-dia="${d}">${br(d)}${E.confDias?.[d] ? ` (${E.confDias[d]})` : ''}</a>`).join(' · ')}</p>` : ''}
+      <div class="placar">${dataLonga(E.data)}: ${doDia.length} PD(s) recebida(s)<small>${E.confBusca === E.data ? 'buscando na nuvem…'
+        : `${faltam.length} encarregado(s) esperado(s) sem PD ${nuv ? 'na nuvem' : 'nos arquivos'}`}</small></div>
+      ${nuv ? `<button class="bt prim grande" id="btConfNuvem" style="margin-top:8px">☁ Buscar de novo na nuvem (${br(E.data)})</button>
+      <p class="mini">As PDs chegam da nuvem sozinhas quando o apontador salva. O app só lê: nada é alterado, e ao fechar o app os dados somem do aparelho.
         A conferência completa e o lançamento na planilha continuam no PC (“4 - Importar”).</p>
+      <details><summary class="mini">Abrir arquivos PD_....json do computador</summary>
+        <button class="bt" id="btAbrirConf" style="margin-top:8px">Abrir arquivos das PDs</button></details>`
+      : `<button class="bt prim grande" id="btAbrirConf" style="margin-top:8px">Abrir arquivos das PDs (OneDrive › ENTRADA)</button>
+      <p class="mini">Escolha um ou vários PD_....json. O app só lê: nada é alterado, e ao fechar o app os dados somem do aparelho.
+        A conferência completa e o lançamento na planilha continuam no PC (“4 - Importar”).</p>`}
     </div>
     <div class="card"><h3>Recebidas (${doDia.length})</h3>
-      <ul class="lista-enc">${doDia.map(linha).join('') || '<li class="muted">Nenhuma PD deste dia nos arquivos abertos.</li>'}</ul></div>
+      <ul class="lista-enc">${doDia.map(linha).join('') || `<li class="muted">Nenhuma PD deste dia ${nuv ? 'na nuvem' : 'nos arquivos abertos'}.</li>`}</ul></div>
     <div class="card"><details ${faltam.length && doDia.length ? 'open' : ''}><summary>Sem PD neste dia (${faltam.length})</summary>
-      <p class="mini">Encarregados que tiveram PD nos últimos dias e não aparecem nos arquivos abertos.</p>
+      <p class="mini">Encarregados que tiveram PD nos últimos dias e não aparecem ${nuv ? 'na nuvem' : 'nos arquivos abertos'}.</p>
       <ul class="lista-enc">${faltam.map(n => `<li><div class="nome">${esc(n)}<div class="info">${esc(infoEnc(n).funcao || '')}</div></div><span class="selo pend">sem PD</span></li>`).join('') || '<li class="muted">Nenhum.</li>'}</ul></details></div>
     <div class="card"><button class="bt grande" id="btListas">Atualizar listas</button>
       <p class="mini">Listas de ${esc(br(E.listas.gerado_em))} · ${E.listas.pessoas?.length || 0} pessoas · ${E.listas.encarregados?.length || 0} encarregados</p></div>
@@ -1234,7 +1322,8 @@ function telaConferencia() {
   $('#inData').onchange = e => { E.data = e.target.value || hojeISO(); desenhar(); };
   $('#tela').querySelectorAll('a[data-dia]').forEach(a => a.onclick = ev => { ev.preventDefault(); E.data = a.dataset.dia; desenhar(); });
   $('#btAbrirConf').onclick = () => $('#arqConf').click();
-  $('#btListas').onclick = () => $('#arqListas').click();
+  const bcn = $('#btConfNuvem'); if (bcn) bcn.onclick = () => buscarConfNuvem(E.data);
+  $('#btListas').onclick = atualizarListas;
   $('#tela').querySelectorAll('li[data-conf]').forEach(li => li.onclick = () => { E.confPD = li.dataset.conf; E.voltarPara = 'inicio'; ir('confpd'); });
 }
 
@@ -1256,6 +1345,11 @@ function telaConfPD() {
 }
 
 /* ------------------------------------------------------------------ listas.json */
+async function atualizarListas() {
+  if (!Nuvem.ligada() || !Nuvem.sessao()) { $('#arqListas').click(); return; }
+  try { aviso('Buscando listas na nuvem…'); aviso(await Nuvem.baixarListas() ? 'Listas atualizadas pela nuvem' : 'As listas já são as mais novas', 3000); desenhar(); }
+  catch (e) { aviso('Não atualizou: ' + emPortugues(e, 'tente de novo'), 4000); }
+}
 $('#arqConf').onchange = async e => { const fs = [...e.target.files]; e.target.value = ''; if (fs.length) await lerArquivosConferencia(fs); };
 $('#arqListas').onchange = async e => {
   const f = e.target.files[0]; e.target.value = '';
@@ -1294,9 +1388,9 @@ function telaConfig() {
       <button class="bt" id="btApagarTudo">Apagar TODOS os dados deste aparelho</button>
       <p class="mini">Use ao devolver ou trocar o celular. Em caso de perda ou roubo, avise a TI e o Planejamento na hora.</p></div>
     <div class="versao">Parte Diária 1312 · versão ${VERSAO}</div>`;
-  const sair = $('#btSair'); if (sair) sair.onclick = async () => { await registrar('logout'); E.usuario = null; E.google = null; await BD.apagar('cfg', 'usuario'); ir('login'); };
+  const sair = $('#btSair'); if (sair) sair.onclick = async () => { await registrar('logout'); E.usuario = null; E.google = null; E.conf.clear(); E.confNuvem.clear(); E.confDias = null; await BD.apagar('cfg', 'usuario'); ir('login'); };
   $('#inAp').onchange = async e => { E.aparelho = e.target.value.trim(); await BD.gravar('cfg', E.aparelho, 'aparelho'); aviso('Nome do aparelho salvo'); };
-  $('#btListas2').onclick = () => $('#arqListas').click();
+  $('#btListas2').onclick = atualizarListas;
   BD.todos('log').then(rs => { const el = $('#nLog'); if (el) el.textContent = `${rs.filter(r => !r.exportado_em).length} evento(s) esperando a próxima exportação`; });
   $('#btApagarTudo').onclick = async () => {
     const pend = E.pds.filter(p => p.status === 'salva' && !p.exportado_em).length + E.pds.filter(p => p.status !== 'salva').length;
@@ -1337,4 +1431,5 @@ $('#btMenu').onclick = () => { if (E.tela === 'pd') salvarRascunho(); ir('config
   if (navigator.storage?.persist) navigator.storage.persist();
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js');
   ir(location.hash.includes('verificar=') ? 'verificar' : 'inicio');
+  Nuvem.sincronizar();
 })();

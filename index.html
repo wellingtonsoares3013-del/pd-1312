@@ -4,8 +4,9 @@
 <meta charset="utf-8">
 <!-- Segurança: o app só carrega arquivos dele mesmo. A única exceção é o login com Google (v0.6.0):
      o botão "Entrar com Google" (accounts.google.com/gsi) e as chaves públicas que conferem a assinatura
-     do login (www.googleapis.com/oauth2/v3/certs). Nenhum dado da obra sai por aí. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; frame-src https://accounts.google.com/gsi/; connect-src 'self' https://accounts.google.com/gsi/ https://www.googleapis.com/oauth2/v3/certs; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
+     do login (www.googleapis.com/oauth2/v3/certs). Nenhum dado da obra sai por aí.
+     v0.7.0: a nuvem da obra (script.google.com, Apps Script na conta da obra, pasta privada no Drive). -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; frame-src https://accounts.google.com/gsi/; connect-src 'self' https://accounts.google.com/gsi/ https://www.googleapis.com/oauth2/v3/certs https://script.google.com https://script.googleusercontent.com; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="strict-origin">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#1d4e89">
@@ -42,6 +43,7 @@
 <script src="impressao.js"></script>
 <script src="rdo.js"></script>
 <script src="config.js"></script>
+<script src="nuvem.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
