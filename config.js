@@ -11,3 +11,4 @@ const CONFIG_LOGIN = Object.freeze({
   dominio: '',
   contato_admin: 'Wellington Soares Santos Filho – Planejamento e Custos',
 });
+  nuvem_url: 'https://script.google.com/macros/s/AKfycbzA2LzlUkWOfmR4jMhExgWll86foHB7EpzMiy7JTpTnjTEMdj8-X2FTm_yeFsc8yJAPuQ/exec',
