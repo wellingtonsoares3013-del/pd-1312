@@ -4,7 +4,7 @@
    Tudo fica no aparelho (IndexedDB). Nada é enviado pela internet nesta versão. */
 'use strict';
 
-const VERSAO = '0.7.0';
+const VERSAO = '0.7.1';
 const HORARIO_PADRAO = { inicio: '07:00', almoco_inicio: '12:00', almoco_fim: '13:00', termino: '17:00' };
 const HORAS_CHUVA = Array.from({ length: 24 }, (_, i) => (6 + i) % 24);
 const LIMITE_PALAVRAS = 5000, LIMITE_CARACTERES = 32000;
@@ -159,6 +159,8 @@ function usuarioValido(u, data) {
   const google = loginGoogleLigado();
   // com o login Google ligado, só vale a entrada feita pelo Google, no mesmo dia (no dia seguinte entra de novo)
   if (google && (u.metodo !== 'google' || (u.entrou_em || '').slice(0, 10) !== hojeISO())) return false;
+  // com a nuvem, a entrada só vale com a sessão da nuvem (quem entrou antes da 0.7.0 entra de novo uma vez)
+  if (google && Nuvem.ligada() && !(u.sessao && u.sessao_expira > Date.now())) return false;
   const atual = google ? usuarioPorEmail(u.email) : usuariosDoApp().find(x => norm(x.nome) === norm(u.nome));
   if (!atual) return false;
   if (atual.de && data < atual.de) return false;

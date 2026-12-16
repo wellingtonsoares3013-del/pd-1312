@@ -4,11 +4,14 @@
      Em branco = MODO TESTE (login simulado tocando no nome; não use em obra).
    dominio: só se os e-mails forem de domínio da empresa (ex.: 'passarelli.com.br'). Em branco = qualquer conta Google;
      quem entra é decidido pela autorização do ADMIN no PC ("7 - Autorizar logins").
-   contato_admin: aparece para o apontador na tela de pedido de acesso. */
+   contato_admin: aparece para o apontador na tela de pedido de acesso.
+   nuvem_url (v0.7.0): endereço do "App da Web" do Google Apps Script (GUIA, Parte 7). Termina em /exec.
+     Também não é senha: a nuvem só atende quem entrou com o Google E está autorizado no listas.json.
+     Em branco = sem nuvem (PDs e listas por arquivo, como na 0.6). */
 'use strict';
 const CONFIG_LOGIN = Object.freeze({
   google_client_id: '192378484866-sl94fa7r7nm7q9t83o0jv28g7i7mb69m.apps.googleusercontent.com',
   dominio: '',
   contato_admin: 'Wellington Soares Santos Filho – Planejamento e Custos',
-});
   nuvem_url: 'https://script.google.com/macros/s/AKfycbzA2LzlUkWOfmR4jMhExgWll86foHB7EpzMiy7JTpTnjTEMdj8-X2FTm_yeFsc8yJAPuQ/exec',
+});
