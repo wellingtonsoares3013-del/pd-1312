@@ -4,7 +4,7 @@
    Tudo fica no aparelho (IndexedDB). Nada é enviado pela internet nesta versão. */
 'use strict';
 
-const VERSAO = '0.7.1';
+const VERSAO = '0.8.0';
 const HORARIO_PADRAO = { inicio: '07:00', almoco_inicio: '12:00', almoco_fim: '13:00', termino: '17:00' };
 const HORAS_CHUVA = Array.from({ length: 24 }, (_, i) => (6 + i) % 24);
 const LIMITE_PALAVRAS = 5000, LIMITE_CARACTERES = 32000;
@@ -563,7 +563,7 @@ function novaPD(enc, data) {
     apontador: { nome: E.usuario.nome, email: E.usuario.email || '' }, aparelho: E.aparelho,
     status: 'rascunho', versao: 0, criado_em: new Date().toISOString(), salvo_em: '', origem,
     frentes, equipe: [], desmarcados: [], frentes_iniciadas: [],
-    pesados: [], leves: [], sem_leves: false, paralisacoes: [], horas_extras: [], chuva: [], sem_chuva: false,
+    pesados: [], leves: [], sem_pesados: false, sem_leves: false, paralisacoes: [], horas_extras: [], chuva: [], sem_chuva: false,
     observacoes: '', fotos: [], alertas: [], impressoes: [], historico: [],
   };
 }
@@ -585,7 +585,7 @@ let tGravar;
 function mudou() { if (E.pd.status === 'salva') E.pd.status = 'rascunho'; clearTimeout(tGravar); tGravar = setTimeout(() => salvarRascunho(), 400); }
 
 /* ------------------------------------------------------------------ tela PD (passos) */
-const PASSOS = ['Cabeçalho', 'Efetivo', 'Atividades', 'Fotos', 'Chuva', 'Conferência'];
+const PASSOS = ['Cabeçalho', 'Efetivo', 'Atividades', 'Equipamentos', 'Fotos', 'Chuva', 'Conferência'];
 
 function telaPD() {
   const p = E.pd;
@@ -593,7 +593,7 @@ function telaPD() {
   $('#subtitulo').textContent = `${dataLonga(p.data)} · ${p.status === 'salva' ? 'lançada v' + p.versao : (p.versao ? 'alterada – falta SALVAR' : 'rascunho')}`;
   $('#tela').innerHTML = `<div class="passos">${PASSOS.map((n, i) => `<button data-i="${i}" class="${i === E.passo ? 'atual' : ''}">${i + 1}. ${n}</button>`).join('')}</div><div id="corpo"></div>`;
   $('#tela').querySelectorAll('.passos button').forEach(b => b.onclick = () => irPasso(+b.dataset.i));
-  [passoCabecalho, passoEfetivo, passoAtividades, passoFotos, passoChuva, passoConferencia][E.passo]($('#corpo'));
+  [passoCabecalho, passoEfetivo, passoAtividades, passoEquipamentos, passoFotos, passoChuva, passoConferencia][E.passo]($('#corpo'));
   const r = $('#rodape'); r.hidden = false;
   if (E.passo < PASSOS.length - 1) {
     r.innerHTML = `${E.passo > 0 ? '<button class="bt" id="btAnt">‹ Voltar</button>' : ''}<button class="bt prim" id="btProx">Próximo: ${PASSOS[E.passo + 1]} ›</button>`;
@@ -652,6 +652,8 @@ function passoCabecalho(el) {
       p.equipe.forEach(x => { x.frente_n = mapa[x.frente_n]; });
       p.paralisacoes = p.paralisacoes.filter(x => mapa[x.frente_n]).map(x => ({ ...x, frente_n: mapa[x.frente_n] }));
       p.horas_extras = p.horas_extras.filter(x => mapa[x.frente_n]).map(x => ({ ...x, frente_n: mapa[x.frente_n] }));
+      // equipamentos da frente removida vão para a frente 1 (o apontador confere no passo Equipamentos)
+      for (const k of ['pesados', 'leves']) (p[k] || []).forEach(x => { x.frente_n = mapa[x.frente_n] || 1; });
       mudou(); desenhar();
     };
   });
@@ -848,7 +850,92 @@ function passoAtividades(el) {
   $('#inObs').oninput = e => { p.observacoes = e.target.value; mudou(); };
 }
 
-/* ---- 4. fotos das atividades (opcional) – saem no RDO, não vão para a planilha nem mudam a PD */
+/* ---- 4. equipamentos (abas EQUIPAMENTOS PESADOS e EQUIPAMENTOS LEVES da planilha)
+   Pesados: 1 linha por máquina (MÁQUINA, EMPRESA, MODELO/placa, CÓDIGO). Leves: EQUIPAMENTO + QUANTIDADE.
+   Sugestões: o que já foi lançado na planilha (listas.json) e a última PD do encarregado. */
+const TIPOS_EQ = {
+  pesados: { titulo: 'Equipamentos pesados (máquinas)', item: 'máquina', sem: 'sem_pesados', semTxt: 'Sem equipamento pesado hoje',
+    ex: 'ex.: ESCAVADEIRA, CAMINHAO MUNCK, GUINDASTE', modelo: true, qtd: '' },
+  leves: { titulo: 'Equipamentos pequenos (ferramentas)', item: 'equipamento', sem: 'sem_leves', semTxt: 'Sem equipamento pequeno hoje',
+    ex: 'ex.: LIXADEIRA, MAQUINA DE SOLDA, MARTELETE', modelo: false, qtd: '1' },
+};
+const maiusc = v => String(v || '').toUpperCase().replace(/\s+/g, ' ').trim();
+function sugestoesEq(tipo) {
+  const L = E.listas || {};
+  const usados = (tipo === 'pesados' ? L.pesados_usados : L.leves_usados) || [];
+  const nomes = [...new Set(usados.map(u => u.maquina).concat(L.equipamentos || []).filter(Boolean).map(maiusc))].sort();
+  return { usados, nomes, empresas: [...new Set((L.empresas || []).map(maiusc))].sort() };
+}
+function ultimosEq(p, tipo) {   // equipamentos da última PD deste encarregado (listas.json)
+  const u = acharPorNome(E.listas?.ultimos, p.encarregado);
+  return ((u && u[tipo]) || []).filter(x => x.maquina);
+}
+function passoEquipamentos(el) {
+  const p = E.pd;
+  p.pesados = p.pesados || []; p.leves = p.leves || [];
+  const opFrentes = n => p.frentes.map(f => `<option value="${f.n}" ${f.n === n ? 'selected' : ''}>F${f.n} – ${esc(f.frente || 'sem nome')}</option>`).join('');
+  const bloco = tipo => {
+    const T = TIPOS_EQ[tipo], lista = p[tipo], S = sugestoesEq(tipo), ult = ultimosEq(p, tipo);
+    return `<div class="card" data-tipo="${tipo}"><h3>${T.titulo}</h3>
+      <datalist id="dl_${tipo}">${S.nomes.map(n => `<option value="${esc(n)}">`).join('')}</datalist>
+      ${lista.map((x, i) => `<div class="eq" data-i="${i}">
+        <div class="linha"><b>${i + 1}.</b><select data-c="frente_n">${opFrentes(x.frente_n)}</select>
+          <button class="bt peq" data-acao="rem" style="flex:0" aria-label="Remover">✕</button></div>
+        <input type="text" list="dl_${tipo}" data-c="maquina" value="${esc(x.maquina)}" placeholder="${T.ex}">
+        <div class="linha">
+          <div><label class="campo">Empresa</label><input type="text" list="dlEmpresas" data-c="empresa" value="${esc(x.empresa)}" placeholder="ex.: SGR"></div>
+          ${T.modelo ? `<div><label class="campo">Modelo / placa</label><input type="text" data-c="modelo" value="${esc(x.modelo)}"></div>` : ''}
+        </div>
+        <div class="linha">
+          <div><label class="campo">Código (se tiver)</label><input type="text" data-c="codigo" value="${esc(x.codigo)}"></div>
+          <div><label class="campo">Quantidade</label><input type="number" inputmode="numeric" min="1" max="99" data-c="quantidade" value="${esc(x.quantidade)}"></div>
+        </div>
+        <input type="text" data-c="obs" maxlength="200" value="${esc(x.obs)}" placeholder="Observação (opcional)">
+      </div>`).join('') || `<p class="muted">${p[T.sem] ? T.semTxt + '.' : 'Nenhum(a) ' + T.item + ' lançado(a).'}</p>`}
+      <div class="linha" style="margin-top:8px"><button class="bt" data-acao="mais">+ ${T.item}</button>
+        ${ult.length && !lista.length ? `<button class="bt" data-acao="repetir">Repetir da última PD (${ult.length})</button>` : ''}</div>
+      ${!lista.length ? `<label class="mini" style="display:block;margin-top:8px"><input type="checkbox" data-acao="sem" ${p[T.sem] ? 'checked' : ''}> ${T.semTxt}</label>` : ''}
+    </div>`;
+  };
+  el.innerHTML = `<datalist id="dlEmpresas">${sugestoesEq('pesados').empresas.map(n => `<option value="${esc(n)}">`).join('')}</datalist>
+    <div class="card"><p class="mini">Vai para as abas <b>EQUIPAMENTOS PESADOS</b> e <b>EQUIPAMENTOS LEVES</b> da planilha.
+      Uma linha por máquina (pesados) ou por tipo de ferramenta com a quantidade (pequenos). Use os nomes da lista para não criar nomes diferentes.</p></div>
+    ${bloco('pesados')}${bloco('leves')}`;
+  el.querySelectorAll('.card[data-tipo]').forEach(card => {
+    const tipo = card.dataset.tipo, T = TIPOS_EQ[tipo], lista = p[tipo];
+    const novo = (x = {}) => ({ frente_n: x.frente_n || p.frentes[0]?.n || 1, codigo: maiusc(x.codigo), maquina: maiusc(x.maquina),
+      empresa: maiusc(x.empresa), modelo: maiusc(x.modelo), quantidade: x.quantidade ? String(x.quantidade) : T.qtd, obs: x.obs || '' });
+    card.querySelector('[data-acao=mais]').onclick = () => { lista.push(novo()); p[T.sem] = false; mudou(); desenhar();
+      const ult = $(`.card[data-tipo=${tipo}] .eq:last-of-type input[data-c=maquina]`); if (ult) ult.focus(); };
+    const rp = card.querySelector('[data-acao=repetir]');
+    if (rp) rp.onclick = () => {
+      ultimosEq(p, tipo).forEach(x => { const f = p.frentes.find(y => norm(y.frente) === norm(x.frente));
+        lista.push(novo({ ...x, frente_n: f ? f.n : p.frentes[0]?.n })); });
+      p[T.sem] = false; mudou(); desenhar(); aviso('Confira as frentes e as quantidades de hoje');
+    };
+    const sem = card.querySelector('[data-acao=sem]');
+    if (sem) sem.onchange = () => { p[T.sem] = sem.checked; mudou(); desenhar(); };
+    card.querySelectorAll('.eq').forEach(div => {
+      const x = lista[+div.dataset.i];
+      div.querySelector('[data-acao=rem]').onclick = () => { if (x.maquina && !confirm(`Remover ${x.maquina}?`)) return; lista.splice(+div.dataset.i, 1); mudou(); desenhar(); };
+      div.querySelectorAll('[data-c]').forEach(inp => inp.onchange = () => {
+        const c = inp.dataset.c; let v = inp.value;
+        if (c === 'frente_n') v = +v;
+        else if (c === 'quantidade') v = v ? String(Math.max(1, Math.min(99, Math.round(+v) || 1))) : '';
+        else if (c !== 'obs') v = maiusc(v);
+        x[c] = v; if (inp.value !== String(v)) inp.value = v;
+        if (c === 'maquina' && v) {   // máquina conhecida: completa empresa/modelo se só houver 1 opção
+          const ops = sugestoesEq(tipo).usados.filter(u => norm(u.maquina) === norm(v));
+          if (ops.length === 1) { if (!x.empresa && ops[0].empresa) x.empresa = maiusc(ops[0].empresa); if (T.modelo && !x.modelo && ops[0].modelo) x.modelo = maiusc(ops[0].modelo); }
+          if (!sugestoesEq(tipo).nomes.includes(v)) aviso(`${v} ainda não aparece na planilha: confira o nome`, 3000);
+        }
+        mudou(); if (c === 'maquina') desenhar();
+      });
+    });
+  });
+}
+
+/* ---- 5. fotos das atividades (opcional) – saem no RDO, não vão para a planilha nem mudam a PD */
 let URLS = [];
 function soltarURLs() { URLS.forEach(u => URL.revokeObjectURL(u)); URLS = []; }
 const urlDe = blob => { const u = URL.createObjectURL(blob); URLS.push(u); return u; };
@@ -981,7 +1068,7 @@ function ligarOcorrencias(card, p, f) {
   });
 }
 
-/* ---- 5. chuva (horas 6h às 5h) */
+/* ---- 6. chuva (horas 6h às 5h) */
 function passoChuva(el) {
   const p = E.pd;
   el.innerHTML = `<div class="card"><h3>Pluviometria – toque nas horas em que choveu</h3>
@@ -996,7 +1083,7 @@ function passoChuva(el) {
   $('#btSemChuva').onclick = () => { p.chuva = []; p.sem_chuva = true; mudou(); irPasso(PASSOS.length - 1); };
 }
 
-/* ---- 6. conferência */
+/* ---- 7. conferência */
 function conferir(p) {
   const al = []; const B = 'BLOQUEIA', A = 'ATENCAO';
   const fl = new Set((E.listas?.frentes || []).map(f => norm(f.nome)));
@@ -1023,6 +1110,18 @@ function conferir(p) {
     if (!vistos.has(norm(x.nome))) { vistos.add(norm(x.nome)); const op = emOutraPD(x.nome); if (op.length) al.push([A, `${x.nome} também na PD de ${op.join(', ')}`]); }
   });
   if (!p.chuva.length && !p.sem_chuva) al.push([A, 'Pluviometria não preenchida (toque em “Sem chuva” se não choveu)']);
+  for (const [k, nome, sem] of [['pesados', 'Equipamento pesado', 'sem_pesados'], ['leves', 'Equipamento pequeno', 'sem_leves']]) {
+    const lista = p[k] || [];
+    if (!lista.length && !p[sem]) al.push([A, `${nome}: nada lançado (marque “Sem ${nome.toLowerCase()} hoje” se não teve)`]);
+    const vistosEq = new Set();
+    lista.forEach((x, i) => { const r = `${nome} ${i + 1}`;
+      if (!x.maquina) al.push([B, `${r}: escreva o nome (ou remova a linha)`]);
+      if (!p.frentes.some(f => f.n === x.frente_n)) al.push([B, `${r}: escolha a frente`]);
+      if (k === 'leves' && !(+x.quantidade >= 1)) al.push([B, `${r} (${x.maquina || '—'}): falta a quantidade`]);
+      const kk = norm([x.frente_n, x.maquina, x.empresa, x.modelo, x.codigo].join('|'));
+      if (x.maquina && vistosEq.has(kk)) al.push([A, `${r}: ${x.maquina} repetido na mesma frente${k === 'leves' ? ' (some a quantidade numa linha só)' : ''}`]);
+      vistosEq.add(kk); });
+  }
   const periodo = (o, r, f) => {
     if (!o.inicio || !o.termino) al.push([B, `${r}: falta hora de início ou término`]);
     else if (min(o.termino) <= min(o.inicio)) al.push([B, `${r}: término (${o.termino}) antes do início (${o.inicio})`]);
