@@ -7,7 +7,7 @@
    contato_admin: aparece para o apontador na tela de pedido de acesso. */
 'use strict';
 const CONFIG_LOGIN = Object.freeze({
-  google_client_id: '',
+  google_client_id: '192378484866-sl94fa7r7nm7q9t83o0jv28g7i7mb69m.apps.googleusercontent.com',
   dominio: '',
   contato_admin: 'Wellington Soares Santos Filho – Planejamento e Custos',
 });
