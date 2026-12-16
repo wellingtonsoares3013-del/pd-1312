@@ -1,5 +1,5 @@
 /* Guarda o app no aparelho para abrir sem internet. Mudou a versão -> troca o cache. */
-const CACHE = 'pd1312-v0.6.0';
+const CACHE = 'pd1312-v0.6.1';
 const ARQUIVOS = ['./', 'index.html', 'estilo.css', 'config.js', 'app.js', 'impressao.js', 'rdo.js', 'qrcode.js', 'manifest.json', 'icone.svg', 'icone-192.png', 'icone-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(ARQUIVOS))); self.skipWaiting(); });
 self.addEventListener('activate', e => {

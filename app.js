@@ -4,7 +4,7 @@
    Tudo fica no aparelho (IndexedDB). Nada é enviado pela internet nesta versão. */
 'use strict';
 
-const VERSAO = '0.6.0';
+const VERSAO = '0.6.1';
 const HORARIO_PADRAO = { inicio: '07:00', almoco_inicio: '12:00', almoco_fim: '13:00', termino: '17:00' };
 const HORAS_CHUVA = Array.from({ length: 24 }, (_, i) => (6 + i) % 24);
 const LIMITE_PALAVRAS = 5000, LIMITE_CARACTERES = 32000;
@@ -102,7 +102,7 @@ const refPD = p => ({ pd_numero: p.numero, pd_versao: p.versao, codigo: p.codigo
 const E = {
   listas: null, usuario: null, aparelho: '', data: hojeISO(), pds: [],
   pd: null, passo: 0, filtroEnc: '', buscaPessoa: '', frenteSel: 1, tela: 'inicio',
-  cad: new Map(), google: null, pedido: null,
+  cad: new Map(), google: null, pedido: null, conf: new Map(), confPD: '',
 };
 
 async function carregar() {
@@ -206,13 +206,13 @@ function desenhar() {
   if (!E.listas && E.tela !== 'config') E.tela = 'semlistas';
   else if (E.listas && (!E.usuario || !usuarioValido(E.usuario, E.data)) && !['config', 'verificar'].includes(E.tela)) E.tela = 'login';
   const t = E.tela;
-  document.body.classList.toggle('modo-impressao', t === 'impressao' || t === 'rdo');
+  document.body.classList.toggle('modo-impressao', t === 'impressao' || t === 'rdo' || t === 'confpd');
   $('#btVoltar').hidden = ['inicio', 'login', 'semlistas'].includes(t);
   $('#btMenu').hidden = t === 'impressao' || t === 'rdo';
   if (t !== 'rdo' && t !== 'pd') soltarURLs();
   $('#rodape').hidden = true; $('#rodape').innerHTML = '';
   ({ semlistas: telaSemListas, login: telaLogin, inicio: telaInicio, pd: telaPD, config: telaConfig,
-     impressao: telaImpressao, rdo: telaRDO, verificar: telaVerificar })[t]();
+     impressao: telaImpressao, rdo: telaRDO, verificar: telaVerificar, confpd: telaConfPD })[t]();
 }
 
 /* ------------------------------------------------------------------ sem listas / login */
@@ -385,7 +385,7 @@ function telaLoginTeste() {
       no config.js (GUIA, Parte 6): aí cada apontador entra com o Gmail do celular e você autoriza no PC.</div>
       ${E.usuario && !usuarioValido(E.usuario, E.data) ? `<div class="alerta BLOQUEIA">${esc(E.usuario.nome)} está inativo ou fora do período no cadastro ADMIN.</div>` : ''}
       <ul class="lista-enc">${us.map((u, i) => `<li data-i="${i}"><div class="nome">${esc(u.nome)}
-        <div class="info">${esc(u.perfil === 'ADMIN' ? 'ADMIN – vê todos os encarregados' : 'Apontador')}${u.email ? ' · ' + esc(u.email) : ''}</div></div>
+        <div class="info">${esc(u.perfil === 'ADMIN' ? 'ADMIN – só conferência (não lança)' : 'Apontador')}${u.email ? ' · ' + esc(u.email) : ''}</div></div>
         <span class="selo ${u.perfil === 'ADMIN' ? 'erro' : 'rasc'}">${esc(u.perfil)}</span></li>`).join('') || '<li class="muted">Nenhum usuário ativo no cadastro ADMIN.</li>'}</ul>
     </div><div class="versao">versão ${VERSAO}</div>`;
   $('#tela').querySelectorAll('li[data-i]').forEach(li => li.onclick = () => entrarComo(us[+li.dataset.i], { metodo: 'teste' }));
@@ -400,6 +400,7 @@ function seloPD(p) {
 }
 
 function telaInicio() {
+  if (ehAdmin()) return telaConferencia();
   $('#titulo').textContent = 'Parte Diária 1312';
   $('#subtitulo').textContent = `${E.usuario.nome}${ehAdmin() ? ' (ADMIN)' : ''} · aparelho ${E.aparelho}`;
   const meus = encarregadosDoUsuario(E.data);
@@ -523,6 +524,7 @@ function novaPD(enc, data) {
 }
 
 async function abrirPD(enc) {
+  if (ehAdmin()) { aviso('Perfil ADMIN é só de conferência: quem lança é o apontador.', 3500); return; }
   let p = pdDe(E.data, enc);
   if (!p) { p = novaPD(enc, E.data); await salvarRascunho(p); }
   E.pd = clone(p); E.passo = 0; E.buscaPessoa = ''; E.frenteSel = 1; ir('pd');
@@ -1165,7 +1167,96 @@ function telaVerificar() {
   $('#tela').innerHTML = html + '</div>';
 }
 
+
+/* ------------------------------------------------------------------ ADMIN: só conferência (v0.6.0)
+   O ADMIN não lança nem altera PD. Ele abre os arquivos PD_....json que os apontadores exportaram
+   (OneDrive › ENTRADA) e vê, para o dia: o que chegou, o que falta, quem lançou, se o código confere
+   e os alertas de cada PD. Os arquivos ficam só na memória (fechou o app, sumiram). */
+async function lerArquivosConferencia(files) {
+  let n = 0, ruins = [];
+  for (const f of files) {
+    try {
+      const d = JSON.parse(await f.text());
+      if (d.formato !== 'PD-1312') { if (!/^(FOTOS|PEDIDO)/i.test(f.name)) ruins.push(f.name); continue; }
+      for (const p of d.pds || []) {
+        if (!p?.numero || !Array.isArray(p.frentes) || !Array.isArray(p.equipe)) continue;
+        p.impressoes = p.impressoes || []; p.historico = p.historico || [];
+        p._arquivo = f.name; p._aparelho = d.aparelho || '';
+        p._confere = (await sha256(canonico(conteudoPD(p)))).slice(0, 10) === String(p.codigo || '').toUpperCase();
+        const k = chave(p.data, p.encarregado), velho = E.conf.get(k);
+        const mesma = velho && (p.versao || 0) === (velho.versao || 0);
+        // mesma versão em 2 arquivos: fica a que NÃO confere (para o ADMIN ver), senão a salva por último
+        if (!velho || (p.versao || 0) > (velho.versao || 0) || (mesma && velho._confere && !p._confere) ||
+          (mesma && p._confere === velho._confere && (p.salvo_em || '') > (velho.salvo_em || ''))) E.conf.set(k, p);
+        n++;
+      }
+    } catch (e) { ruins.push(f.name); }
+  }
+  await registrar('conferencia', { detalhe: `${files.length} arquivo(s), ${n} PD(s)` });
+  aviso(`${n} PD(s) carregada(s) para conferência${ruins.length ? ` · ${ruins.length} arquivo(s) ignorado(s)` : ''}`, 3500);
+  desenhar();
+}
+
+function telaConferencia() {
+  $('#titulo').textContent = 'Conferência (ADMIN)';
+  $('#subtitulo').textContent = `${E.usuario.nome} · só confere, não lança`;
+  const doDia = [...E.conf.values()].filter(p => p.data === E.data).sort((a, b) => norm(a.encarregado).localeCompare(norm(b.encarregado)));
+  const datas = [...new Set([...E.conf.values()].map(p => p.data))].sort().reverse();
+  const com = new Set(doDia.map(p => norm(p.encarregado)));
+  const esperados = (E.listas?.esperados?.length ? E.listas.esperados : (E.listas?.encarregados || []).filter(e => e.na_base !== false).map(e => e.nome))
+    .map(e => typeof e === 'string' ? e : e.nome).filter(Boolean);
+  const faltam = esperados.filter(n => !com.has(norm(n))).sort((a, b) => norm(a).localeCompare(norm(b)));
+  const resumo = p => { const al = conferir(p); return { b: al.filter(a => a[0] === 'BLOQUEIA').length, a: al.filter(a => a[0] === 'ATENCAO').length }; };
+  const linha = p => { const r = resumo(p);
+    const selo = !p._confere ? '<span class="selo erro">código NÃO confere</span>' : r.b ? `<span class="selo erro">${r.b} bloqueio(s)</span>`
+      : r.a ? `<span class="selo pend">${r.a} atenção</span>` : '<span class="selo ok">✓ ok</span>';
+    return `<li data-conf="${esc(chave(p.data, p.encarregado))}"><div class="nome">${esc(p.encarregado)}
+      <div class="info">${esc(p.numero)} v${esc(p.versao)} · ${p.equipe.length} marcações · ${p.frentes.length} frente(s)<br>
+      lançada por ${esc(p.apontador?.nome || '—')} em ${esc(agoraBR(p.salvo_em))}</div></div>${selo}</li>`; };
+  $('#tela').innerHTML = `
+    <div class="card">
+      <label class="campo" for="inData">Dia</label>
+      <input type="date" id="inData" value="${E.data}">
+      ${datas.length > 1 ? `<p class="mini">Dias nos arquivos abertos: ${datas.map(d => `<a href="#" data-dia="${d}">${br(d)}</a>`).join(' · ')}</p>` : ''}
+      <div class="placar">${dataLonga(E.data)}: ${doDia.length} PD(s) recebida(s)<small>${faltam.length} encarregado(s) esperado(s) sem PD nos arquivos</small></div>
+      <button class="bt prim grande" id="btAbrirConf" style="margin-top:8px">Abrir arquivos das PDs (OneDrive › ENTRADA)</button>
+      <p class="mini">Escolha um ou vários PD_....json. O app só lê: nada é alterado, e ao fechar o app os dados somem do aparelho.
+        A conferência completa e o lançamento na planilha continuam no PC (“4 - Importar”).</p>
+    </div>
+    <div class="card"><h3>Recebidas (${doDia.length})</h3>
+      <ul class="lista-enc">${doDia.map(linha).join('') || '<li class="muted">Nenhuma PD deste dia nos arquivos abertos.</li>'}</ul></div>
+    <div class="card"><details ${faltam.length && doDia.length ? 'open' : ''}><summary>Sem PD neste dia (${faltam.length})</summary>
+      <p class="mini">Encarregados que tiveram PD nos últimos dias e não aparecem nos arquivos abertos.</p>
+      <ul class="lista-enc">${faltam.map(n => `<li><div class="nome">${esc(n)}<div class="info">${esc(infoEnc(n).funcao || '')}</div></div><span class="selo pend">sem PD</span></li>`).join('') || '<li class="muted">Nenhum.</li>'}</ul></details></div>
+    <div class="card"><button class="bt grande" id="btListas">Atualizar listas</button>
+      <p class="mini">Listas de ${esc(br(E.listas.gerado_em))} · ${E.listas.pessoas?.length || 0} pessoas · ${E.listas.encarregados?.length || 0} encarregados</p></div>
+    <div class="versao">versão ${VERSAO}</div>`;
+  $('#inData').onchange = e => { E.data = e.target.value || hojeISO(); desenhar(); };
+  $('#tela').querySelectorAll('a[data-dia]').forEach(a => a.onclick = ev => { ev.preventDefault(); E.data = a.dataset.dia; desenhar(); });
+  $('#btAbrirConf').onclick = () => $('#arqConf').click();
+  $('#btListas').onclick = () => $('#arqListas').click();
+  $('#tela').querySelectorAll('li[data-conf]').forEach(li => li.onclick = () => { E.confPD = li.dataset.conf; E.voltarPara = 'inicio'; ir('confpd'); });
+}
+
+function telaConfPD() {
+  const p = E.conf.get(E.confPD);
+  if (!p) { ir('inicio'); return; }
+  $('#titulo').textContent = p.encarregado; $('#subtitulo').textContent = `${p.numero} v${p.versao} · conferência`;
+  const al = conferir(p);
+  $('#tela').innerHTML = `<div class="sem-print card">
+      ${p._confere ? '<div class="alerta OK">✓ Código de conferência confere: o arquivo é o mesmo que o apontador salvou.</div>'
+        : '<div class="alerta BLOQUEIA">⛔ Código NÃO confere: o arquivo foi alterado depois de salvo.</div>'}
+      ${al.map(a => `<div class="alerta ${a[0]}">${esc(a[1])}</div>`).join('') || '<div class="alerta OK">Sem alertas.</div>'}
+      <p class="mini">Arquivo ${esc(p._arquivo)} · aparelho ${esc(p._aparelho)} · lançada por ${esc(p.apontador?.nome || '—')}
+        ${p.apontador?.email ? '(' + esc(p.apontador.email) + ')' : ''} em ${esc(agoraBR(p.salvo_em))}</p>
+      <button class="bt grande" id="btPrintConf">Imprimir / salvar PDF desta PD</button>
+      <p class="mini">Só leitura: para corrigir, o apontador altera no celular dele e exporta de novo.</p></div>
+    <div id="folhas">${Impressao.folhasPD(p, { url: urlVerificar(p), listas: E.listas })}</div>`;
+  $('#btPrintConf').onclick = async () => { await registrar('imprimir', { ...refPD(p), detalhe: 'cópia de conferência (ADMIN)' }); window.print(); };
+}
+
 /* ------------------------------------------------------------------ listas.json */
+$('#arqConf').onchange = async e => { const fs = [...e.target.files]; e.target.value = ''; if (fs.length) await lerArquivosConferencia(fs); };
 $('#arqListas').onchange = async e => {
   const f = e.target.files[0]; e.target.value = '';
   if (!f) return;
