@@ -231,7 +231,7 @@ const Impressao = (() => {
 
     const blocos = [
       blocoCabecalho(p), blocoChuva(p), blocoFrentes(p, M), blocoAtividades(p, M),
-      blocoTabela('EQUIPE', [[X0, 50, '#'], [50, 82, 'FRENTE', 'cen'], [82, 143, 'MATRICULA', 'cen'], [143, 348, 'NOME', 'val b'], [348, 492, 'FUNÇÃO'], [492, X1, 'OBSERVAÇÃO', 'pq']],
+      blocoTabela('EQUIPE', [[X0, 50, '#'], [50, 82, 'FRENTE', 'cen'], [82, 143, 'MATRICULA', 'cen'], [143, 348, 'NOME', 'val b'], [348, 492, 'FUNÇÃO'], [492, X1, 'ASSINATURA', 'pq']],
         equipe.map(x => [x.frente_n, x.matricula, x.nome + (x.pendente_cadastro ? ' (PENDENTE DE CADASTRO)' : ''), x.funcao, x.obs]), M.equipe,
         `${qtd(equipe.length)} LINHA(S), ${qtd(nPessoas)} PESSOA(S) – FIM DA LISTA. NENHUM NOME PODE SER ACRESCENTADO À MÃO`),
       blocoTabela('EQUIPAMENTOS PESADOS', [[X0, 50, '#'], [50, 82, 'FRENTE', 'cen'], [82, 143, 'CÓDIGO', 'cen'], [143, 246, 'MÁQUINA'], [246, 369, 'EMPRESA'], [369, 471, 'MODELO'], [471, X1, 'OBSERVAÇÃO', 'pq']],
