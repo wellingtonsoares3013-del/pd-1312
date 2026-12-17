@@ -131,6 +131,7 @@ const Impressao = (() => {
     p.frentes.forEach(f => {
       const ls = quebrar(f.atividade);
       if (!ls.length) ls.push('SEM DESCRIÇÃO DE ATIVIDADE');
+      if (f.servico_extra) ls[0] = '[SERVIÇO EXTRA] ' + ls[0];
       for (let k = 0; k < ls.length; k += 2) {
         const par = ls.slice(k, k + 2), primeira = k === 0;
         linhas.push({ h: RH, desenho: y => cel(X0, 82, y, RH, primeira ? `<b>${f.n}</b>` : `<span class="cont">${f.n} (cont.)</span>`, 'cen') +
@@ -150,7 +151,7 @@ const Impressao = (() => {
     for (let i = 0; i < n; i++) {
       const d = dados[i];
       linhas.push({ h: RH, desenho: y => cel(cols[0][0], cols[0][1], y, RH, i + 1, 'num') + (d
-        ? cols.slice(1).map((c, k) => cel(c[0], c[1], y, RH, esc(d[k] ?? '') || '—', c[3] || 'val')).join('')
+        ? cols.slice(1).map((c, k) => cel(c[0], c[1], y, RH, esc(d[k] ?? '') || (c[4] === 'branco' ? '' : '—'), c[3] || 'val')).join('')
         : (i === dados.length ? cel(cols[1][0], X1, y, RH, `<b>${vazio}</b>`, 'cen fim') : cel(cols[1][0], X1, y, RH, '', 'anul'))) });
     }
     return { junto: 3, linhas };
@@ -185,7 +186,7 @@ const Impressao = (() => {
   function blocoAssinaturas(p) {
     const ass = (x0, x1, txt, nome) => `<div class="m-ass" style="left:${x0}pt;width:${x1 - x0}pt">${txt}${nome ? `<br><b>${esc(nome)}</b>` : ''}</div>`;
     return { junto: 2, linhas: [barra('ASSINATURAS'), { h: 34, desenho: y => cel(X0, X1, y, 34, '', 'moldura') +
-      `<div class="m-assl" style="top:${y + 17}pt">${ass(50, 164, 'ENCARREGADO', p.encarregado)}${ass(185, 288, 'APONTADOR', p.apontador?.nome)}${ass(308, 411, 'MESTRE')}${ass(431, 534, 'ENGENHEIRO')}</div>` }] };
+      `<div class="m-assl" style="top:${y + 17}pt">${ass(50, 164, 'ENCARREGADO', p.encarregado)}${ass(185, 288, 'APONTADOR', p.apontador?.nome)}${ass(308, 411, 'MESTRE')}${ass(431, 534, 'FISCAL')}</div>` }] };
   }
 
   /* ------------------------------------------------------------ paginação */
@@ -231,8 +232,9 @@ const Impressao = (() => {
 
     const blocos = [
       blocoCabecalho(p), blocoChuva(p), blocoFrentes(p, M), blocoAtividades(p, M),
-      blocoTabela('EQUIPE', [[X0, 50, '#'], [50, 82, 'FRENTE', 'cen'], [82, 143, 'MATRICULA', 'cen'], [143, 348, 'NOME', 'val b'], [348, 492, 'FUNÇÃO'], [492, X1, 'ASSINATURA', 'pq']],
-        equipe.map(x => [x.frente_n, x.matricula, x.nome + (x.pendente_cadastro ? ' (PENDENTE DE CADASTRO)' : ''), x.funcao, x.obs]), M.equipe,
+      blocoTabela('EQUIPE', [[X0, 50, '#'], [50, 82, 'FRENTE', 'cen'], [82, 143, 'MATRICULA', 'cen'], [143, 325, 'NOME', 'val b'], [325, 450, 'FUNÇÃO'], [450, X1, 'ASSINATURA', 'pq', 'branco']],
+        // ASSINATURA em branco: cada funcionário assina na folha. A observação (ex.: EMPRESTADO) vai junto do nome.
+        equipe.map(x => [x.frente_n, x.matricula, x.nome + (x.pendente_cadastro ? ' (PENDENTE DE CADASTRO)' : '') + (x.obs ? ' – ' + x.obs : ''), x.funcao, '']), M.equipe,
         `${qtd(equipe.length)} LINHA(S), ${qtd(nPessoas)} PESSOA(S) – FIM DA LISTA. NENHUM NOME PODE SER ACRESCENTADO À MÃO`),
       blocoTabela('EQUIPAMENTOS PESADOS', [[X0, 50, '#'], [50, 82, 'FRENTE', 'cen'], [82, 143, 'CÓDIGO', 'cen'], [143, 246, 'MÁQUINA'], [246, 369, 'EMPRESA'], [369, 471, 'MODELO'], [471, X1, 'OBSERVAÇÃO', 'pq']],
         (p.pesados || []).map(e => [e.frente_n, e.codigo, e.maquina, e.empresa, e.modelo, e.obs]), M.pesados,

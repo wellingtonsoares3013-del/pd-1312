@@ -4,7 +4,7 @@
    Tudo fica no aparelho (IndexedDB). Nada é enviado pela internet nesta versão. */
 'use strict';
 
-const VERSAO = '0.8.0';
+const VERSAO = '0.9.0';
 const HORARIO_PADRAO = { inicio: '07:00', almoco_inicio: '12:00', almoco_fim: '13:00', termino: '17:00' };
 const HORAS_CHUVA = Array.from({ length: 24 }, (_, i) => (6 + i) % 24);
 const LIMITE_PALAVRAS = 5000, LIMITE_CARACTERES = 32000;
@@ -49,7 +49,8 @@ function conteudoPD(p) {   // o que entra no código de conferência
   return {
     numero: p.numero, versao: p.versao, data: p.data, encarregado: p.encarregado,
     apontador: p.apontador?.nome || '', salvo_em: p.salvo_em,
-    frentes: p.frentes.map(f => ({ n: f.n, frente: f.frente, inicio: f.inicio, almoco_inicio: f.almoco_inicio, almoco_fim: f.almoco_fim, termino: f.termino, atividade: f.atividade || '' })),
+    // servico_extra só entra quando marcado: o código das PDs antigas continua o mesmo
+    frentes: p.frentes.map(f => ({ n: f.n, frente: f.frente, inicio: f.inicio, almoco_inicio: f.almoco_inicio, almoco_fim: f.almoco_fim, termino: f.termino, atividade: f.atividade || '', ...(f.servico_extra ? { servico_extra: true } : {}) })),
     equipe: p.equipe.map(x => ({ nome: x.nome, frente_n: x.frente_n, obs: x.obs || '' })),
     chuva: p.chuva, sem_chuva: !!p.sem_chuva, pesados: p.pesados, leves: p.leves,
     paralisacoes: p.paralisacoes, horas_extras: p.horas_extras, observacoes: p.observacoes || '',
@@ -832,19 +833,21 @@ function passoAtividades(el) {
       <h3>F${f.n} – ${esc(f.frente || '(sem frente)')}</h3>
       <textarea data-c="atividade" placeholder="Toque no microfone do teclado e dite a atividade...">${esc(f.atividade)}</textarea>
       <div class="cont">${contador(f.atividade)}</div>
+      <label class="ck-linha"><input type="checkbox" data-c="servico_extra" ${f.servico_extra ? 'checked' : ''}> <b>Serviço extra</b> (fora do contrato / a mais)</label>
       ${f.atividade_anterior ? `<button class="bt peq" data-acao="rep">Repetir texto de ontem</button>
         <p class="mini">Ontem: ${esc(f.atividade_anterior.slice(0, 300))}${f.atividade_anterior.length > 300 ? '…' : ''}</p>` : ''}
       ${blocoOcorrencias(p, f)}
     </div>`).join('') +
     `<div class="card"><h3>Observações da PD</h3><textarea id="inObs" placeholder="Observações gerais (opcional)">${esc(p.observacoes)}</textarea></div>
      <datalist id="dlClassPar">${(E.listas?.classif_paralisacao || []).map(c => `<option value="${esc(c)}">`).join('')}</datalist>
-     <p class="mini">Equipamentos: próxima etapa do app (a folha impressa já tem o lugar deles).</p>`;
+`;
   el.querySelectorAll('.card[data-n]').forEach(card => {
     const f = p.frentes.find(x => x.n === +card.dataset.n);
     const ta = card.querySelector('textarea'), ct = card.querySelector('.cont');
     ta.oninput = () => { const v = limitar(ta.value); if (v !== ta.value) ta.value = v; f.atividade = v; ct.innerHTML = contador(v); mudou(); };
     const rep = card.querySelector('[data-acao=rep]');
     if (rep) rep.onclick = () => { ta.value = f.atividade_anterior; ta.oninput(); ta.focus(); };
+    card.querySelector('[data-c=servico_extra]').onchange = e => { f.servico_extra = e.target.checked; mudou(); };
     ligarOcorrencias(card, p, f);
   });
   $('#inObs').oninput = e => { p.observacoes = e.target.value; mudou(); };

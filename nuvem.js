@@ -56,7 +56,9 @@ const Nuvem = {
         const agora = new Date().toISOString();
         for (const p of pk.pds) {   // só marca se a PD não mudou durante o envio
           const atual = E.pds.find(x => x.id === p.id);
-          if (atual && atual.status === 'salva' && atual.salvo_em === p.salvo_em) { atual.exportado_em = agora; await BD.gravar('pds', atual); nPD++; }
+          if (atual && atual.status === 'salva' && atual.salvo_em === p.salvo_em) { atual.exportado_em = agora; await BD.gravar('pds', atual); nPD++;
+            // a PD aberta na tela é uma cópia: marca nela também, senão o “Voltar” grava a cópia sem a marca e ela sobe de novo
+            if (E.pd && E.pd.id === p.id && E.pd.salvo_em === p.salvo_em) E.pd.exportado_em = agora; }
         }
         for (const r of pk.registro) { r.exportado_em = agora; await BD.gravar('log', r); }
       }

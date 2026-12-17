@@ -117,7 +117,7 @@ const RDO = (() => {
     return { h: H_ASS, html: sec('ASSINATURAS') + `<table class="f-ass"><tr>
       <td><div class="linha-ass"></div>ENCARREGADO<br><b>${esc(p.encarregado)}</b></td>
       <td><div class="linha-ass"></div>APONTADOR<br><b>${esc(p.apontador?.nome || '')}</b></td></tr>
-      <tr><td><div class="linha-ass"></div>MESTRE</td><td><div class="linha-ass"></div>ENGENHEIRO</td></tr></table>` };
+      <tr><td><div class="linha-ass"></div>MESTRE</td><td><div class="linha-ass"></div>FISCAL</td></tr></table>` };
   }
 
   function paginar(blocos) {
