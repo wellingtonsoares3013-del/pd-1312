@@ -4,7 +4,7 @@
    Tudo fica no aparelho (IndexedDB). Nada é enviado pela internet nesta versão. */
 'use strict';
 
-const VERSAO = '0.9.0';
+const VERSAO = '0.9.2';
 const HORARIO_PADRAO = { inicio: '07:00', almoco_inicio: '12:00', almoco_fim: '13:00', termino: '17:00' };
 const HORAS_CHUVA = Array.from({ length: 24 }, (_, i) => (6 + i) % 24);
 const LIMITE_PALAVRAS = 5000, LIMITE_CARACTERES = 32000;
@@ -19,6 +19,11 @@ const norm = s => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpp
 const hojeISO = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
 const br = iso => iso ? iso.slice(0, 10).split('-').reverse().join('/') : '';
 const min = h => { if (!h) return null; const [a, b] = h.split(':').map(Number); return a * 60 + b; };
+/* turno da noite: término menor que o início = termina no dia seguinte (ex.: 19:00 às 05:00) */
+const fimTurno = (i, t) => { const a = min(i), b = min(t); return (a == null || b == null) ? null : (b < a ? b + 1440 : b); };
+const viraDia = (i, t) => min(i) != null && min(t) != null && min(t) < min(i);
+const noTurno = (i, t, h) => { const a = min(i), b = fimTurno(i, t); let x = min(h);
+  if (a == null || b == null || x == null) return true; if (b >= 1440 && x < a) x += 1440; return a <= x && x <= b; };
 const chave = (data, enc) => data + '|' + norm(enc);
 const clone = o => JSON.parse(JSON.stringify(o));
 const DIAS = ['domingo', 'segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado'];
@@ -423,7 +428,7 @@ function telaLoginTeste() {
       no config.js (GUIA, Parte 6): aí cada apontador entra com o Gmail do celular e você autoriza no PC.</div>
       ${E.usuario && !usuarioValido(E.usuario, E.data) ? `<div class="alerta BLOQUEIA">${esc(E.usuario.nome)} está inativo ou fora do período no cadastro ADMIN.</div>` : ''}
       <ul class="lista-enc">${us.map((u, i) => `<li data-i="${i}"><div class="nome">${esc(u.nome)}
-        <div class="info">${esc(u.perfil === 'ADMIN' ? 'ADMIN – só conferência (não lança)' : 'Apontador')}${u.email ? ' · ' + esc(u.email) : ''}</div></div>
+        <div class="info">${esc(u.perfil === 'ADMIN' ? 'ADMIN – confere e lança' : 'Apontador')}${u.email ? ' · ' + esc(u.email) : ''}</div></div>
         <span class="selo ${u.perfil === 'ADMIN' ? 'erro' : 'rasc'}">${esc(u.perfil)}</span></li>`).join('') || '<li class="muted">Nenhum usuário ativo no cadastro ADMIN.</li>'}</ul>
     </div><div class="versao">versão ${VERSAO}</div>`;
   $('#tela').querySelectorAll('li[data-i]').forEach(li => li.onclick = () => entrarComo(us[+li.dataset.i], { metodo: 'teste' }));
@@ -438,7 +443,7 @@ function seloPD(p) {
 }
 
 function telaInicio() {
-  if (ehAdmin()) return telaConferencia();
+  if (ehAdmin() && E.modoAdmin !== 'lancar') return telaConferencia();
   $('#titulo').textContent = 'Parte Diária 1312';
   $('#subtitulo').textContent = `${E.usuario.nome}${ehAdmin() ? ' (ADMIN)' : ''} · aparelho ${E.aparelho}`;
   const meus = encarregadosDoUsuario(E.data);
@@ -455,7 +460,9 @@ function telaInicio() {
     const info = p ? `${p.equipe.length} marcações · ${p.frentes.length} frente(s)` : `pré-lista: ${prelistaDe(n).length} pessoas`;
     const base = i.na_base === false ? '<span class="tag erro">fora da Base ativa</span>'
       : [i.funcao, i.matricula ? 'mat. ' + i.matricula : '', i.frente_atual ? 'na Base: ' + i.frente_atual : ''].filter(Boolean).map(esc).join(' · ');
-    return `<li data-enc="${esc(n)}"><div class="nome">${esc(n)}<div class="info">${base ? base + '<br>' : ''}${esc(info)}</div></div>${seloPD(p)}</li>`;
+    const daNuvem = ehAdmin() && !p ? E.conf.get(chave(E.data, n)) : null;   // 0.9.1: o ADMIN vê quem já lançou na nuvem
+    const jaNuvem = daNuvem ? `<br><span class="tag azul">já tem PD na nuvem: ${esc(daNuvem.apontador?.nome || '—')}</span>` : '';
+    return `<li data-enc="${esc(n)}"><div class="nome">${esc(n)}<div class="info">${base ? base + '<br>' : ''}${esc(info)}${jaNuvem}</div></div>${seloPD(p)}</li>`;
   };
   // encarregados da LISTA que não estão admitidos sem demissão na Base: separados (só os que já têm PD no dia ficam em cima)
   const fora = meus.filter(n => infoEnc(n).na_base === false && !pdDe(E.data, n));
@@ -471,6 +478,7 @@ function telaInicio() {
         <small>${dataLonga(E.data)} · ${ehAdmin() ? 'todos os encarregados' : 'seus encarregados'}</small></div>
       <div class="barra"><div style="width:${pct}%"></div></div>
     </div>
+    ${ehAdmin() ? `<button class="bt grande" id="btIrConf">🔎 Voltar para a Conferência (ADMIN)</button>` : ''}
     <div class="card">
       <input type="search" id="inBuscaEnc" placeholder="Procurar encarregado..." value="${esc(E.filtroEnc)}">
       <p class="mini">Digite o primeiro nome, o nome completo ou a matrícula. Os nomes são os da aba LISTA da planilha (sem apelido).</p>
@@ -507,6 +515,7 @@ function telaInicio() {
     </div>
     <div class="versao">versão ${VERSAO}</div>`;
   $('#inData').onchange = e => { E.data = e.target.value || hojeISO(); desenhar(); };
+  const bc = $('#btIrConf'); if (bc) bc.onclick = () => { E.modoAdmin = 'conf'; desenhar(); };
   $('#inBuscaEnc').oninput = e => { E.filtroEnc = e.target.value; const pos = e.target.selectionStart; desenhar(); const i = $('#inBuscaEnc'); i.focus(); i.setSelectionRange(pos, pos); };
   $('#tela').querySelectorAll('.lista-enc li[data-enc]').forEach(li => li.onclick = () => {
     const n = li.dataset.enc;
@@ -570,8 +579,9 @@ function novaPD(enc, data) {
 }
 
 async function abrirPD(enc) {
-  if (ehAdmin()) { aviso('Perfil ADMIN é só de conferência: quem lança é o apontador.', 3500); return; }
   let p = pdDe(E.data, enc);
+  const daNuvem = ehAdmin() && !p ? E.conf.get(chave(E.data, enc)) : null;
+  if (daNuvem && !confirm(`${enc} já tem PD de ${br(E.data)} na nuvem, lançada por ${daNuvem.apontador?.nome || 'outro usuário'}.\n\nLançar outra PD mesmo assim? (vai ficar duplicada no PC)`)) return;
   if (!p) { p = novaPD(enc, E.data); await salvarRascunho(p); }
   E.pd = clone(p); E.passo = 0; E.buscaPessoa = ''; E.frenteSel = 1; ir('pd');
 }
@@ -630,6 +640,8 @@ function passoCabecalho(el) {
         <div><label class="campo">Almoço – início</label><input type="time" data-c="almoco_inicio" value="${f.almoco_inicio}"></div>
         <div><label class="campo">Almoço – término</label><input type="time" data-c="almoco_fim" value="${f.almoco_fim}"></div>
       </div>
+      ${viraDia(f.inicio, f.termino) ? `<p class="mini"><b>Turno da noite:</b> termina no dia seguinte às ${esc(f.termino)}.</p>` : ''}
+      <button class="bt peq" data-acao="semalm" type="button">${f.almoco_inicio || f.almoco_fim ? 'Sem almoço (turno acaba antes do almoço)' : 'Pôr o almoço de novo'}</button>
     </div>`).join('') +
     `<button class="bt grande" id="btMaisFrente">+ frente</button>`;
   el.querySelectorAll('.card[data-n]').forEach(card => {
@@ -642,7 +654,13 @@ function passoCabecalho(el) {
         if (p.frentes.some(x => x !== f && norm(x.frente) === norm(v))) { aviso('Esta frente já está na PD.'); inp.value = f.frente; return; }
       }
       f[inp.dataset.c] = v; mudou();
+      if (inp.dataset.c === 'inicio' || inp.dataset.c === 'termino') desenhar();
     });
+    card.querySelector('[data-acao=semalm]').onclick = () => {
+      if (f.almoco_inicio || f.almoco_fim) { f.almoco_inicio = ''; f.almoco_fim = ''; }
+      else { const H = horarioPadrao(p.encarregado); f.almoco_inicio = H.almoco_inicio || HORARIO_PADRAO.almoco_inicio; f.almoco_fim = H.almoco_fim || HORARIO_PADRAO.almoco_fim; }
+      mudou(); desenhar();
+    };
     const rem = card.querySelector('[data-acao=rem]');
     if (rem) rem.onclick = () => {
       const n = p.equipe.filter(x => x.frente_n === f.n).length;
@@ -1030,7 +1048,7 @@ $('#arqFotoGal').onchange = e => { const f = [...e.target.files]; e.target.value
    Paralisação: JUSTIFICATIVA (texto) + CLASSIFICAÇÃO + início/término.
    Hora extra: JUSTIFICATIVA HORA EXTRA (texto livre; a planilha calcula a CAUSA pelas palavras) + início/término. */
 const somaHora = (h, m) => { const t = (min(h) ?? 0) + m; return `${String(Math.floor(t / 60) % 24).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`; };
-const duracao = (i, t) => { const d = min(t) - min(i); return i && t && d > 0 ? (d / 60).toFixed(2).replace('.', ',').replace(/,00$/, '') + ' h' : ''; };
+const duracao = (i, t) => { const d = fimTurno(i, t) - min(i); return i && t && d > 0 ? (d / 60).toFixed(2).replace('.', ',').replace(/,00$/, '') + ' h' : ''; };
 function blocoOcorrencias(p, f) {
   const par = p.paralisacoes.find(x => x.frente_n === f.n), he = p.horas_extras.find(x => x.frente_n === f.n);
   const causas = E.listas?.causas_he?.length ? E.listas.causas_he : ['Conclusão de serviço', 'Concretagem', 'Organização e limpeza', 'Logística', 'Antecipação de serviço'];
@@ -1096,11 +1114,12 @@ function conferir(p) {
     if (!f.frente) al.push([B, `${r}: escolha a frente de serviço`]);
     else if (fl.size && !fl.has(norm(f.frente))) al.push([A, `${r}: “${f.frente}” não está na lista de frentes da PD`]);
     if (!f.inicio || !f.termino) al.push([B, `${r}: falta hora de início ou término`]);
-    else if (min(f.termino) <= min(f.inicio)) al.push([B, `${r}: término (${f.termino}) antes do início (${f.inicio})`]);
+    else if (min(f.termino) === min(f.inicio)) al.push([B, `${r}: início e término iguais (${f.inicio})`]);
+    else if (viraDia(f.inicio, f.termino)) al.push([A, `${r}: turno da noite – começa ${f.inicio} e termina no dia seguinte às ${f.termino}`]);
     if (f.almoco_inicio && f.almoco_fim) {
-      if (min(f.almoco_fim) <= min(f.almoco_inicio)) al.push([B, `${r}: almoço termina antes de começar`]);
-      else if (f.inicio && f.termino && (min(f.almoco_inicio) < min(f.inicio) || min(f.almoco_fim) > min(f.termino))) al.push([A, `${r}: almoço fora do expediente`]);
-    }
+      if (min(f.almoco_fim) === min(f.almoco_inicio)) al.push([B, `${r}: almoço com início e término iguais (ou toque em “Sem almoço”)`]);
+      else if (f.inicio && f.termino && (!noTurno(f.inicio, f.termino, f.almoco_inicio) || !noTurno(f.inicio, f.termino, f.almoco_fim))) al.push([A, `${r}: almoço fora do expediente (se o turno acaba antes do almoço, toque em “Sem almoço”)`]);
+    } else if (f.almoco_inicio || f.almoco_fim) al.push([A, `${r}: preencha início e término do almoço, ou toque em “Sem almoço”`]);
     if (!f.atividade?.trim()) al.push([A, `${r}: sem atividade`]);
     if (!p.equipe.some(x => x.frente_n === f.n)) al.push([A, `${r}: ninguém marcado`]);
   });
@@ -1127,14 +1146,14 @@ function conferir(p) {
   }
   const periodo = (o, r, f) => {
     if (!o.inicio || !o.termino) al.push([B, `${r}: falta hora de início ou término`]);
-    else if (min(o.termino) <= min(o.inicio)) al.push([B, `${r}: término (${o.termino}) antes do início (${o.inicio})`]);
+    else if (min(o.termino) === min(o.inicio)) al.push([B, `${r}: início e término iguais (${o.inicio})`]);   // término menor = passa da meia-noite
     return f;
   };
   p.paralisacoes.forEach(x => { const r = `Paralisação F${x.frente_n}`; const f = p.frentes.find(y => y.n === x.frente_n);
     if (!x.motivo?.trim()) al.push([B, `${r}: escreva o motivo`]);
     if (!x.classificacao) al.push([A, `${r}: sem classificação`]);
     periodo(x, r);
-    if (f && x.inicio && x.termino && (min(x.inicio) < min(f.inicio) || min(x.termino) > min(f.termino))) al.push([A, `${r}: fora do horário da frente (${f.inicio}–${f.termino})`]); });
+    if (f && x.inicio && x.termino && (!noTurno(f.inicio, f.termino, x.inicio) || !noTurno(f.inicio, f.termino, x.termino))) al.push([A, `${r}: fora do horário da frente (${f.inicio}–${f.termino})`]); });
   p.horas_extras.forEach(x => { const r = `Hora extra F${x.frente_n}`;
     if (!x.justificativa?.trim()) al.push([B, `${r}: escreva a causa (texto livre)`]);
     periodo(x, r); });
@@ -1144,7 +1163,7 @@ function conferir(p) {
 function passoConferencia(el) {
   const p = E.pd;
   const al = conferir(p);
-  const horas = f => { const t = min(f.termino) - min(f.inicio) - Math.max(0, (min(f.almoco_fim) || 0) - (min(f.almoco_inicio) || 0)); return (isNaN(t) || t < 0) ? '-' : (t / 60).toFixed(1).replace('.', ',') + ' h'; };
+  const horas = f => { const t = fimTurno(f.inicio, f.termino) - min(f.inicio) - (f.almoco_inicio && f.almoco_fim ? fimTurno(f.almoco_inicio, f.almoco_fim) - min(f.almoco_inicio) : 0); return (isNaN(t) || t < 0) ? '-' : (t / 60).toFixed(1).replace('.', ',') + ' h'; };
   const pessoas = new Set(p.equipe.map(x => norm(x.nome))).size;
   el.innerHTML = `
     <div class="card"><h3>${esc(p.encarregado)} – ${br(p.data)}</h3>
@@ -1382,14 +1401,14 @@ async function lerArquivosConferencia(files, origem = 'arquivo') {
 
 function telaConferencia() {
   $('#titulo').textContent = 'Conferência (ADMIN)';
-  $('#subtitulo').textContent = `${E.usuario.nome} · só confere, não lança`;
+  $('#subtitulo').textContent = `${E.usuario.nome} · confere e também lança (ADMIN)`;
   const doDia = [...E.conf.values()].filter(p => p.data === E.data).sort((a, b) => norm(a.encarregado).localeCompare(norm(b.encarregado)));
   const nuv = Nuvem.ligada();
   const datas = [...new Set([...E.conf.values()].map(p => p.data).concat(Object.keys(E.confDias || {})))].sort().reverse().slice(0, 30);
   if (nuv && !E.confNuvem.has(E.data) && E.confBusca !== E.data && Nuvem.sessao()) setTimeout(() => buscarConfNuvem(E.data, false), 0);
   const com = new Set(doDia.map(p => norm(p.encarregado)));
-  const esperados = (E.listas?.esperados?.length ? E.listas.esperados : (E.listas?.encarregados || []).filter(e => e.na_base !== false).map(e => e.nome))
-    .map(e => typeof e === 'string' ? e : e.nome).filter(Boolean);
+  const recentes = new Set((E.listas?.esperados || []).map(e => norm(typeof e === 'string' ? e : e.nome)));
+  const esperados = [...new Set((E.listas?.encarregados || []).map(e => e.nome).filter(Boolean))];   // 0.9.1: todos da aba LISTA
   const faltam = esperados.filter(n => !com.has(norm(n))).sort((a, b) => norm(a).localeCompare(norm(b)));
   const resumo = p => { const al = conferir(p); return { b: al.filter(a => a[0] === 'BLOQUEIA').length, a: al.filter(a => a[0] === 'ATENCAO').length }; };
   const linha = p => { const r = resumo(p);
@@ -1404,6 +1423,7 @@ function telaConferencia() {
       <input type="date" id="inData" value="${E.data}">
       ${datas.length > 1 ? `<p class="mini">${nuv ? 'Dias com PD na nuvem (últimos 30 dias)' : 'Dias nos arquivos abertos'}:
         ${datas.map(d => `<a href="#" data-dia="${d}">${br(d)}${E.confDias?.[d] ? ` (${E.confDias[d]})` : ''}</a>`).join(' · ')}</p>` : ''}
+      <button class="bt grande prim" id="btIrLancar" style="margin-bottom:10px">✍ Lançar PD (todos os encarregados)</button>
       <div class="placar">${dataLonga(E.data)}: ${doDia.length} PD(s) recebida(s)<small>${E.confBusca === E.data ? 'buscando na nuvem…'
         : `${faltam.length} encarregado(s) esperado(s) sem PD ${nuv ? 'na nuvem' : 'nos arquivos'}`}</small></div>
       ${nuv ? `<button class="bt prim grande" id="btConfNuvem" style="margin-top:8px">☁ Buscar de novo na nuvem (${br(E.data)})</button>
@@ -1418,8 +1438,9 @@ function telaConferencia() {
     <div class="card"><h3>Recebidas (${doDia.length})</h3>
       <ul class="lista-enc">${doDia.map(linha).join('') || `<li class="muted">Nenhuma PD deste dia ${nuv ? 'na nuvem' : 'nos arquivos abertos'}.</li>`}</ul></div>
     <div class="card"><details ${faltam.length && doDia.length ? 'open' : ''}><summary>Sem PD neste dia (${faltam.length})</summary>
-      <p class="mini">Encarregados que tiveram PD nos últimos dias e não aparecem ${nuv ? 'na nuvem' : 'nos arquivos abertos'}.</p>
-      <ul class="lista-enc">${faltam.map(n => `<li><div class="nome">${esc(n)}<div class="info">${esc(infoEnc(n).funcao || '')}</div></div><span class="selo pend">sem PD</span></li>`).join('') || '<li class="muted">Nenhum.</li>'}</ul></details></div>
+      <p class="mini">Todos os encarregados da aba LISTA que não aparecem ${nuv ? 'na nuvem' : 'nos arquivos abertos'} neste dia. Toque para lançar a PD dele.</p>
+      <ul class="lista-enc">${faltam.map(n => { const i = infoEnc(n);
+        return `<li data-lancar="${esc(n)}"><div class="nome">${esc(n)}<div class="info">${esc(i.funcao || '')}${recentes.has(norm(n)) ? ' · teve PD nos últimos dias' : ''}${i.na_base === false ? ' · fora da Base ativa' : ''}</div></div><span class="selo pend">sem PD</span></li>`; }).join('') || '<li class="muted">Nenhum.</li>'}</ul></details></div>
     <div class="card"><button class="bt grande" id="btListas">Atualizar listas</button>
       <p class="mini">Listas de ${esc(br(E.listas.gerado_em))} · ${E.listas.pessoas?.length || 0} pessoas · ${E.listas.encarregados?.length || 0} encarregados</p></div>
     <div class="versao">versão ${VERSAO}</div>`;
@@ -1427,6 +1448,8 @@ function telaConferencia() {
   $('#tela').querySelectorAll('a[data-dia]').forEach(a => a.onclick = ev => { ev.preventDefault(); E.data = a.dataset.dia; desenhar(); });
   $('#btAbrirConf').onclick = () => $('#arqConf').click();
   const bcn = $('#btConfNuvem'); if (bcn) bcn.onclick = () => buscarConfNuvem(E.data);
+  $('#btIrLancar').onclick = () => { E.modoAdmin = 'lancar'; E.filtroEnc = ''; desenhar(); };
+  $('#tela').querySelectorAll('li[data-lancar]').forEach(li => li.onclick = () => { E.modoAdmin = 'lancar'; abrirPD(li.dataset.lancar); });
   $('#btListas').onclick = atualizarListas;
   $('#tela').querySelectorAll('li[data-conf]').forEach(li => li.onclick = () => { E.confPD = li.dataset.conf; E.voltarPara = 'inicio'; ir('confpd'); });
 }

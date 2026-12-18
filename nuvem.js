@@ -3,7 +3,7 @@
    - Entrar: o login Google do celular vai para a nuvem, que confere a autorização e devolve uma sessão até o fim do dia.
    - Listas: baixadas sozinhas ao abrir o app (se o PC gerou uma nova).
    - PD salva: vai sozinha para a nuvem (ENTRADA). Sem internet, fica na fila e sobe quando a internet voltar.
-   - ADMIN: busca na nuvem as PDs de qualquer dia (histórico).
+   - ADMIN: busca na nuvem as PDs de qualquer dia (histórico) e, desde a 0.9.1, também lança e envia PD.
    A sessão fica só neste aparelho e NUNCA vai dentro dos arquivos da PD. */
 'use strict';
 
@@ -43,7 +43,7 @@ const Nuvem = {
 
   /* envia o que estiver pendente: PDs salvas e ainda não enviadas (por dia) e depois as fotos, uma por vez */
   async enviarPendentes(mostrar = false) {
-    if (!Nuvem.ligada() || !Nuvem.sessao() || Nuvem.enviando || ehAdmin()) return;
+    if (!Nuvem.ligada() || !Nuvem.sessao() || Nuvem.enviando) return;   // 0.9.1: o ADMIN também lança e envia
     if (navigator.onLine === false) { if (mostrar) aviso('Sem internet: as PDs ficam guardadas e sobem quando a internet voltar.', 4000); return; }
     Nuvem.enviando = true; Nuvem.desenharEstado();
     let nPD = 0, nFoto = 0;
@@ -82,7 +82,7 @@ const Nuvem = {
 
   /* faixa de situação na tela inicial do apontador */
   html() {
-    if (!Nuvem.ligada() || !E.usuario || ehAdmin()) return '';
+    if (!Nuvem.ligada() || !E.usuario) return '';
     const n = Nuvem.pendentes();
     let cls = 'OK', txt = '☁ Nuvem: tudo enviado.';
     if (Nuvem.enviando) { cls = 'ATENCAO'; txt = '☁ Enviando para a nuvem…'; }
