@@ -4,7 +4,7 @@
    Tudo fica no aparelho (IndexedDB). Nada é enviado pela internet nesta versão. */
 'use strict';
 
-const VERSAO = '0.9.3';
+const VERSAO = '0.9.4';
 const HORARIO_PADRAO = { inicio: '07:00', almoco_inicio: '12:00', almoco_fim: '13:00', termino: '17:00' };
 const HORAS_CHUVA = Array.from({ length: 24 }, (_, i) => (6 + i) % 24);
 const LIMITE_PALAVRAS = 5000, LIMITE_CARACTERES = 32000;
@@ -108,7 +108,8 @@ const refPD = p => ({ pd_numero: p.numero, pd_versao: p.versao, codigo: p.codigo
 const E = {
   listas: null, usuario: null, aparelho: '', data: hojeISO(), pds: [],
   pd: null, passo: 0, filtroEnc: '', buscaPessoa: '', frenteSel: 1, tela: 'inicio',
-  cad: new Map(), google: null, pedido: null, conf: new Map(), confPD: '', confNuvem: new Set(), confDias: null, confBusca: '',
+  cad: new Map(), google: null, pedido: null, conf: new Map(), confPD: '', confNuvem: new Set(), confDias: null, confBusca: '', confErro: '',
+  modoAdmin: (() => { try { return localStorage.getItem('pd1312_modo_admin') || ''; } catch (e) { return ''; } })(),
 };
 
 async function carregar() {
@@ -442,13 +443,22 @@ function seloPD(p) {
   return p.versao ? '<span class="selo erro">alterada – salvar</span>' : '<span class="selo rasc">rascunho</span>';
 }
 
+function modoAdmin(m) { E.modoAdmin = m; try { localStorage.setItem('pd1312_modo_admin', m); } catch (e) { /* sem localStorage */ } }
+const daNuvemDe = (data, n) => (ehAdmin() ? E.conf.get(chave(data, n)) : null);
+/* ADMIN: PD do dia que já está na nuvem (de um apontador ou dele) e não tem cópia mais nova neste aparelho */
+function soNaNuvem(data, n) { const c = daNuvemDe(data, n), l = pdDe(data, n);
+  return c && !(l && (l.versao || 0) >= (c.versao || 0)) ? c : null; }
+
 function telaInicio() {
   if (ehAdmin() && E.modoAdmin !== 'lancar') return telaConferencia();
+  // 0.9.4: o ADMIN também lê a nuvem aqui, para ver o que os apontadores já lançaram
+  if (ehAdmin() && Nuvem.ligada() && !E.confNuvem.has(E.data) && E.confBusca !== E.data && Nuvem.sessao()) setTimeout(() => buscarConfNuvem(E.data, false), 0);
   $('#titulo').textContent = 'Parte Diária 1312';
   $('#subtitulo').textContent = `${E.usuario.nome}${ehAdmin() ? ' (ADMIN)' : ''} · aparelho ${E.aparelho}`;
   const meus = encarregadosDoUsuario(E.data);
-  const lancadas = meus.filter(n => pdDe(E.data, n)?.status === 'salva');
-  const faltam = meus.filter(n => pdDe(E.data, n)?.status !== 'salva');
+  const ok = n => pdDe(E.data, n)?.status === 'salva' || !!soNaNuvem(E.data, n);
+  const lancadas = meus.filter(ok);
+  const faltam = meus.filter(n => !ok(n));
   const pct = meus.length ? Math.round(100 * lancadas.length / meus.length) : 0;
   const f = norm(E.filtroEnc), partes = f ? f.split(' ') : [];
   // busca igual à de funcionários: primeiro nome, parte do nome, nome completo ou matrícula
@@ -460,9 +470,10 @@ function telaInicio() {
     const info = p ? `${p.equipe.length} marcações · ${p.frentes.length} frente(s)` : `pré-lista: ${prelistaDe(n).length} pessoas`;
     const base = i.na_base === false ? '<span class="tag erro">fora da Base ativa</span>'
       : [i.funcao, i.matricula ? 'mat. ' + i.matricula : '', i.frente_atual ? 'na Base: ' + i.frente_atual : ''].filter(Boolean).map(esc).join(' · ');
-    const daNuvem = ehAdmin() && !p ? E.conf.get(chave(E.data, n)) : null;   // 0.9.1: o ADMIN vê quem já lançou na nuvem
-    const jaNuvem = daNuvem ? `<br><span class="tag azul">já tem PD na nuvem: ${esc(daNuvem.apontador?.nome || '—')}</span>` : '';
-    return `<li data-enc="${esc(n)}"><div class="nome">${esc(n)}<div class="info">${base ? base + '<br>' : ''}${esc(info)}${jaNuvem}</div></div>${seloPD(p)}</li>`;
+    const nv = soNaNuvem(E.data, n);   // 0.9.4: PD que está na nuvem (apontador ou ADMIN): toque = ver, imprimir ou ajustar
+    if (nv) return `<li data-nuvem="${esc(chave(E.data, n))}"><div class="nome">${esc(n)}<div class="info">${base ? base + '<br>' : ''}${nv.equipe.length} marcações · ${nv.frentes.length} frente(s)<br>
+      <span class="tag azul">☁ lançada por ${esc(nv.apontador?.nome || '—')} em ${esc(agoraBR(nv.salvo_em))}</span></div></div><span class="selo ok">✓ lançada${nv.versao > 1 ? ' v' + nv.versao : ''} · ☁</span></li>`;
+    return `<li data-enc="${esc(n)}"><div class="nome">${esc(n)}<div class="info">${base ? base + '<br>' : ''}${esc(info)}</div></div>${seloPD(p)}</li>`;
   };
   // encarregados da LISTA que não estão admitidos sem demissão na Base: separados (só os que já têm PD no dia ficam em cima)
   const fora = meus.filter(n => infoEnc(n).na_base === false && !pdDe(E.data, n));
@@ -478,7 +489,10 @@ function telaInicio() {
         <small>${dataLonga(E.data)} · ${ehAdmin() ? 'todos os encarregados' : 'seus encarregados'}</small></div>
       <div class="barra"><div style="width:${pct}%"></div></div>
     </div>
-    ${ehAdmin() ? `<button class="bt grande" id="btIrConf">🔎 Voltar para a Conferência (ADMIN)</button>` : ''}
+    ${ehAdmin() ? `<button class="bt grande" id="btIrConf">🔎 Voltar para a Conferência (ADMIN)</button>
+      <p class="mini">${E.confBusca === E.data ? '☁ Buscando na nuvem as PDs dos apontadores… (pode levar até 1 minuto)'
+        : E.confErro ? `<b>☁ Não leu a nuvem:</b> ${esc(E.confErro)} · <a href="#" id="lnReNuvem">tentar de novo</a>`
+        : `☁ PDs da nuvem lidas: ${[...E.conf.values()].filter(x => x.data === E.data).length} · <a href="#" id="lnReNuvem">ler de novo</a>`}</p>` : ''}
     <div class="card">
       <input type="search" id="inBuscaEnc" placeholder="Procurar encarregado..." value="${esc(E.filtroEnc)}">
       <p class="mini">Digite o primeiro nome, o nome completo ou a matrícula. Os nomes são os da aba LISTA da planilha (sem apelido).</p>
@@ -515,7 +529,9 @@ function telaInicio() {
     </div>
     <div class="versao">versão ${VERSAO}</div>`;
   $('#inData').onchange = e => { E.data = e.target.value || hojeISO(); desenhar(); };
-  const bc = $('#btIrConf'); if (bc) bc.onclick = () => { E.modoAdmin = 'conf'; desenhar(); };
+  const bc = $('#btIrConf'); if (bc) bc.onclick = () => { modoAdmin('conf'); desenhar(); };
+  const rn = $('#lnReNuvem'); if (rn) rn.onclick = ev => { ev.preventDefault(); E.confNuvem.delete(E.data); buscarConfNuvem(E.data); };
+  $('#tela').querySelectorAll('.lista-enc li[data-nuvem]').forEach(li => li.onclick = () => { E.confPD = li.dataset.nuvem; E.voltarPara = 'inicio'; ir('confpd'); });
   $('#inBuscaEnc').oninput = e => { E.filtroEnc = e.target.value; const pos = e.target.selectionStart; desenhar(); const i = $('#inBuscaEnc'); i.focus(); i.setSelectionRange(pos, pos); };
   $('#tela').querySelectorAll('.lista-enc li[data-enc]').forEach(li => li.onclick = () => {
     const n = li.dataset.enc;
@@ -1246,7 +1262,9 @@ async function montarExportacao(data, soPendentes = false) {
   const pds = [];
   for (const p of pdsDia) {
     const x = pdParaExportar(p);
-    x.fotos = (await fotosDaPD(p.id)).map(f => ({ sha256: f.sha, frente_n: f.frente_n, legenda: f.legenda, tirada_em: f.tirada_em }));
+    const fl = await fotosDaPD(p.id);
+    x.fotos = fl.length || !p.fotos_nuvem ? fl.map(f => ({ sha256: f.sha, frente_n: f.frente_n, legenda: f.legenda, tirada_em: f.tirada_em })) : p.fotos_nuvem;
+    delete x.fotos_nuvem;
     pds.push(x);
   }
   const u = E.usuario || {};
@@ -1382,12 +1400,12 @@ async function buscarConfNuvem(data, mostrar = true) {
   if (!Nuvem.sessao()) { aviso('A entrada de hoje venceu: entre de novo com o Google', 4000); return; }
   E.confBusca = data; if (E.tela === 'inicio') desenhar();
   try {
-    const j = await Nuvem.chamar('pds', { sessao: Nuvem.sessao(), data, dias: 30 });
+    const j = await Nuvem.chamar('pds', { sessao: Nuvem.sessao(), data, dias: 30 }, 120000);
     E.confNuvem.add(data); E.confDias = j.dias || {};
-    E.confBusca = '';
+    E.confBusca = ''; E.confErro = '';
     if (j.arquivos.length) await lerArquivosConferencia(j.arquivos.map(a => ({ name: a.nome, text: async () => a.conteudo })), 'nuvem');
     else { if (mostrar) aviso(`Nenhuma PD de ${br(data)} na nuvem`, 2500); desenhar(); }
-  } catch (e) { E.confBusca = ''; E.confNuvem.add(data); aviso('Não buscou: ' + emPortugues(e, 'tente de novo'), 4000); desenhar(); }
+  } catch (e) { E.confBusca = ''; E.confNuvem.add(data); E.confErro = emPortugues(e, 'tente de novo'); aviso('Não buscou: ' + E.confErro, 5000); desenhar(); }
 }
 
 async function lerArquivosConferencia(files, origem = 'arquivo') {
@@ -1440,7 +1458,8 @@ function telaConferencia() {
       ${datas.length > 1 ? `<p class="mini">${nuv ? 'Dias com PD na nuvem (últimos 30 dias)' : 'Dias nos arquivos abertos'}:
         ${datas.map(d => `<a href="#" data-dia="${d}">${br(d)}${E.confDias?.[d] ? ` (${E.confDias[d]})` : ''}</a>`).join(' · ')}</p>` : ''}
       <button class="bt grande prim" id="btIrLancar" style="margin-bottom:10px">✍ Lançar PD (todos os encarregados)</button>
-      <div class="placar">${dataLonga(E.data)}: ${doDia.length} PD(s) recebida(s)<small>${E.confBusca === E.data ? 'buscando na nuvem…'
+      <div class="placar">${dataLonga(E.data)}: ${doDia.length} PD(s) recebida(s)<small>${E.confBusca === E.data ? 'buscando na nuvem… (pode levar até 1 minuto)'
+        : E.confErro ? 'NÃO leu a nuvem: ' + esc(E.confErro) + ' – toque em Buscar de novo'
         : `${faltam.length} encarregado(s) esperado(s) sem PD ${nuv ? 'na nuvem' : 'nos arquivos'}`}</small></div>
       ${nuv ? `<button class="bt prim grande" id="btConfNuvem" style="margin-top:8px">☁ Buscar de novo na nuvem (${br(E.data)})</button>
       <p class="mini">As PDs chegam da nuvem sozinhas quando o apontador salva. O app só lê: nada é alterado, e ao fechar o app os dados somem do aparelho.
@@ -1464,8 +1483,8 @@ function telaConferencia() {
   $('#tela').querySelectorAll('a[data-dia]').forEach(a => a.onclick = ev => { ev.preventDefault(); E.data = a.dataset.dia; desenhar(); });
   $('#btAbrirConf').onclick = () => $('#arqConf').click();
   const bcn = $('#btConfNuvem'); if (bcn) bcn.onclick = () => buscarConfNuvem(E.data);
-  $('#btIrLancar').onclick = () => { E.modoAdmin = 'lancar'; E.filtroEnc = ''; desenhar(); };
-  $('#tela').querySelectorAll('li[data-lancar]').forEach(li => li.onclick = () => { E.modoAdmin = 'lancar'; abrirPD(li.dataset.lancar); });
+  $('#btIrLancar').onclick = () => { modoAdmin('lancar'); E.filtroEnc = ''; desenhar(); };
+  $('#tela').querySelectorAll('li[data-lancar]').forEach(li => li.onclick = () => { modoAdmin('lancar'); abrirPD(li.dataset.lancar); });
   $('#btListas').onclick = atualizarListas;
   $('#tela').querySelectorAll('li[data-conf]').forEach(li => li.onclick = () => { E.confPD = li.dataset.conf; E.voltarPara = 'inicio'; ir('confpd'); });
 }
@@ -1482,9 +1501,31 @@ function telaConfPD() {
       <p class="mini">Arquivo ${esc(p._arquivo)} · aparelho ${esc(p._aparelho)} · lançada por ${esc(p.apontador?.nome || '—')}
         ${p.apontador?.email ? '(' + esc(p.apontador.email) + ')' : ''} em ${esc(agoraBR(p.salvo_em))}</p>
       <button class="bt grande" id="btPrintConf">Imprimir / salvar PDF desta PD</button>
-      <p class="mini">Só leitura: para corrigir, o apontador altera no celular dele e exporta de novo.</p></div>
+      ${ehAdmin() ? `<button class="bt grande prim" id="btAjustar" style="margin-top:8px">✏ Ajustar esta PD (salva como versão ${(p.versao || 0) + 1}, lançada por você)</button>
+      <p class="mini">Ajustar faz uma cópia neste aparelho. Ao salvar, ela sobe para a nuvem como versão nova e substitui a anterior no PC.</p>`
+        : '<p class="mini">Só leitura: para corrigir, o apontador altera no celular dele e exporta de novo.</p>'}</div>
     <div id="folhas">${Impressao.folhasPD(p, { url: urlVerificar(p), listas: E.listas })}</div>`;
   $('#btPrintConf').onclick = async () => { await registrar('imprimir', { ...refPD(p), detalhe: 'cópia de conferência (ADMIN)' }); window.print(); };
+  const ba = $('#btAjustar'); if (ba) ba.onclick = () => ajustarDaNuvem(p);
+}
+
+/* 0.9.4: ADMIN ajusta uma PD que veio da nuvem: cópia local, mesma numeração; ao salvar vira a versão seguinte */
+async function ajustarDaNuvem(c) {
+  const local = pdDe(c.data, c.encarregado);
+  if (local && local.status !== 'salva' && !confirm('Já existe um rascunho desta PD neste aparelho. Trocar pelo que está na nuvem?')) { modoAdmin('lancar'); E.data = c.data; return abrirPD(c.encarregado); }
+  const x = clone(c);
+  delete x._arquivo; delete x._aparelho; delete x._confere;
+  x.fotos_nuvem = x.fotos || [];   // as fotos continuam nos arquivos FOTOS_ da nuvem
+  x.fotos = [];
+  Object.assign(x, { id: chave(c.data, c.encarregado), status: 'rascunho', aparelho: E.aparelho, prelista_aplicada: true,
+    frentes_iniciadas: x.frentes.map(f => f.n), impressoes: x.impressoes || [], historico: x.historico || [], desmarcados: x.desmarcados || [] });
+  x.frentes.forEach(f => { f.atividade_anterior = ''; });
+  await salvarRascunho(x);
+  E.pds = E.pds.filter(q => q.id !== x.id).concat([x]);
+  await registrar('ajustar_nuvem', { ...refPD(x), detalhe: 'cópia da v' + c.versao + ' de ' + (c.apontador?.nome || '') });
+  modoAdmin('lancar'); E.data = c.data;
+  E.pd = clone(x); E.passo = 0; E.buscaPessoa = ''; E.frenteSel = 1; ir('pd');
+  aviso(`Ajustando a versão ${c.versao}. Ao salvar vira a versão ${c.versao + 1}.`, 4000);
 }
 
 /* ------------------------------------------------------------------ listas.json */
