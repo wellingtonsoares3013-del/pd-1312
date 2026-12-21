@@ -4,7 +4,7 @@
    Tudo fica no aparelho (IndexedDB). Nada é enviado pela internet nesta versão. */
 'use strict';
 
-const VERSAO = '0.9.4';
+const VERSAO = '0.9.5';
 const HORARIO_PADRAO = { inicio: '07:00', almoco_inicio: '12:00', almoco_fim: '13:00', termino: '17:00' };
 const HORAS_CHUVA = Array.from({ length: 24 }, (_, i) => (6 + i) % 24);
 const LIMITE_PALAVRAS = 5000, LIMITE_CARACTERES = 32000;
@@ -220,8 +220,15 @@ function desenhar() {
   $('#btMenu').hidden = t === 'impressao' || t === 'rdo';
   if (t !== 'rdo' && t !== 'pd') soltarURLs();
   $('#rodape').hidden = true; $('#rodape').innerHTML = '';
-  ({ semlistas: telaSemListas, login: telaLogin, inicio: telaInicio, pd: telaPD, config: telaConfig,
-     impressao: telaImpressao, rdo: telaRDO, verificar: telaVerificar, confpd: telaConfPD })[t]();
+  try {
+    ({ semlistas: telaSemListas, login: telaLogin, inicio: telaInicio, pd: telaPD, config: telaConfig,
+       impressao: telaImpressao, rdo: telaRDO, verificar: telaVerificar, confpd: telaConfPD })[t]();
+  } catch (e) {   // 0.9.5: nunca deixa a tela velha parada; mostra o erro para mandar print
+    console.error(e);
+    $('#tela').innerHTML = `<div class="card alerta BLOQUEIA"><b>Erro ao montar a tela.</b> Tire um print e mande para o Wellington.<br><span class="mini">${esc(String(e && e.message || e))} · versão ${VERSAO}</span></div>
+      <button class="bt grande" id="btErroInicio">Voltar ao início</button>`;
+    $('#btErroInicio').onclick = () => { E.pd = null; if (ehAdmin()) modoAdmin(E.modoAdmin === 'lancar' ? 'conf' : 'lancar'); E.tela = 'inicio'; desenhar(); };
+  }
 }
 
 /* ------------------------------------------------------------------ sem listas / login */
@@ -738,8 +745,9 @@ function iniciarFrentes(p) {
   });
 }
 
-function emOutraPD(nome) {
-  return E.pds.filter(x => x.data === E.pd.data && x.id !== E.pd.id && (x.equipe || []).some(q => norm(q.nome) === norm(nome))).map(x => x.encarregado);
+function emOutraPD(nome, p = E.pd) {
+  if (!p) return [];   // 0.9.5: na Conferência do ADMIN não há PD aberta (antes travava a tela)
+  return E.pds.filter(x => x.data === p.data && x.id !== p.id && (x.equipe || []).some(q => norm(q.nome) === norm(nome))).map(x => x.encarregado);
 }
 
 function passoEfetivo(el) {
@@ -1161,7 +1169,7 @@ function conferir(p) {
     if (!p.frentes.some(f => f.n === x.frente_n)) al.push([B, `${x.nome}: frente ${x.frente_n} não existe`]);
     if (x.pendente_cadastro || !E.cad.has(norm(x.nome))) al.push([A, `${x.nome}: PENDENTE DE CADASTRO (daria NÃO LOCALIZADO)`]);
     if (x.status_lista) al.push([A, `${x.nome}: ${x.status_lista} na lista de presença, marcado como trabalhando`]);
-    if (!vistos.has(norm(x.nome))) { vistos.add(norm(x.nome)); const op = emOutraPD(x.nome); if (op.length) al.push([A, `${x.nome} também na PD de ${op.join(', ')}`]); }
+    if (!vistos.has(norm(x.nome))) { vistos.add(norm(x.nome)); const op = emOutraPD(x.nome, p); if (op.length) al.push([A, `${x.nome} também na PD de ${op.join(', ')}`]); }
   });
   if (!p.chuva.length && !p.sem_chuva) al.push([A, 'Pluviometria não preenchida (toque em “Sem chuva” se não choveu)']);
   for (const [k, nome, sem] of [['pesados', 'Equipamento pesado', 'sem_pesados'], ['leves', 'Equipamento pequeno', 'sem_leves']]) {
