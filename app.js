@@ -4,7 +4,7 @@
    Tudo fica no aparelho (IndexedDB). Nada é enviado pela internet nesta versão. */
 'use strict';
 
-const VERSAO = '0.9.5';
+const VERSAO = '0.9.6';
 const HORARIO_PADRAO = { inicio: '07:00', almoco_inicio: '12:00', almoco_fim: '13:00', termino: '17:00' };
 const HORAS_CHUVA = Array.from({ length: 24 }, (_, i) => (6 + i) % 24);
 const LIMITE_PALAVRAS = 5000, LIMITE_CARACTERES = 32000;
@@ -108,7 +108,7 @@ const refPD = p => ({ pd_numero: p.numero, pd_versao: p.versao, codigo: p.codigo
 const E = {
   listas: null, usuario: null, aparelho: '', data: hojeISO(), pds: [],
   pd: null, passo: 0, filtroEnc: '', buscaPessoa: '', frenteSel: 1, tela: 'inicio',
-  cad: new Map(), google: null, pedido: null, conf: new Map(), confPD: '', confNuvem: new Set(), confDias: null, confBusca: '', confErro: '',
+  cad: new Map(), google: null, pedido: null, conf: new Map(), confPD: '', confDiaAp: '', confNuvem: new Set(), confDias: null, confBusca: '', confErro: '',
   modoAdmin: (() => { try { return localStorage.getItem('pd1312_modo_admin') || ''; } catch (e) { return ''; } })(),
 };
 
@@ -215,14 +215,14 @@ function desenhar() {
   if (!E.listas && E.tela !== 'config') E.tela = Nuvem.ligada() ? 'login' : 'semlistas';
   else if (E.listas && (!E.usuario || !usuarioValido(E.usuario, E.data)) && !['config', 'verificar'].includes(E.tela)) E.tela = 'login';
   const t = E.tela;
-  document.body.classList.toggle('modo-impressao', t === 'impressao' || t === 'rdo' || t === 'confpd');
+  document.body.classList.toggle('modo-impressao', t === 'impressao' || t === 'rdo' || t === 'confpd' || t === 'confdia');
   $('#btVoltar').hidden = ['inicio', 'login', 'semlistas'].includes(t);
   $('#btMenu').hidden = t === 'impressao' || t === 'rdo';
   if (t !== 'rdo' && t !== 'pd') soltarURLs();
   $('#rodape').hidden = true; $('#rodape').innerHTML = '';
   try {
     ({ semlistas: telaSemListas, login: telaLogin, inicio: telaInicio, pd: telaPD, config: telaConfig,
-       impressao: telaImpressao, rdo: telaRDO, verificar: telaVerificar, confpd: telaConfPD })[t]();
+       impressao: telaImpressao, rdo: telaRDO, verificar: telaVerificar, confpd: telaConfPD, confdia: telaConfDia })[t]();
   } catch (e) {   // 0.9.5: nunca deixa a tela velha parada; mostra o erro para mandar print
     console.error(e);
     $('#tela').innerHTML = `<div class="card alerta BLOQUEIA"><b>Erro ao montar a tela.</b> Tire um print e mande para o Wellington.<br><span class="mini">${esc(String(e && e.message || e))} · versão ${VERSAO}</span></div>
@@ -1478,6 +1478,12 @@ function telaConferencia() {
       <p class="mini">Escolha um ou vários PD_....json. O app só lê: nada é alterado, e ao fechar o app os dados somem do aparelho.
         A conferência completa e o lançamento na planilha continuam no PC (“4 - Importar”).</p>`}
     </div>
+    ${doDia.length ? (() => { const aps = {}; doDia.forEach(p => { const n = p.apontador?.nome || '—'; aps[n] = (aps[n] || 0) + 1; });
+      return `<div class="card"><h3>🖨 Baixar / imprimir as PDs do dia</h3>
+      <button class="bt prim grande" data-dia-print="">Todas as ${doDia.length} PD(s) de ${br(E.data)} num PDF só</button>
+      ${Object.keys(aps).length > 1 ? `<div class="mini" style="margin-top:6px">Ou só as de um apontador:</div>
+        ${Object.keys(aps).sort().map(n => `<button class="bt" style="margin-top:6px;width:100%" data-dia-print="${esc(n)}">${esc(n)} (${aps[n]})</button>`).join('')}` : ''}
+      <p class="mini">Abre todas juntas: toque em IMPRIMIR e escolha a impressora ou “Salvar como PDF”.</p></div>`; })() : ''}
     <div class="card"><h3>Recebidas (${doDia.length})</h3>
       <ul class="lista-enc">${doDia.map(linha).join('') || `<li class="muted">Nenhuma PD deste dia ${nuv ? 'na nuvem' : 'nos arquivos abertos'}.</li>`}</ul></div>
     <div class="card"><details ${faltam.length && doDia.length ? 'open' : ''}><summary>Sem PD neste dia (${faltam.length})</summary>
@@ -1495,6 +1501,27 @@ function telaConferencia() {
   $('#tela').querySelectorAll('li[data-lancar]').forEach(li => li.onclick = () => { modoAdmin('lancar'); abrirPD(li.dataset.lancar); });
   $('#btListas').onclick = atualizarListas;
   $('#tela').querySelectorAll('li[data-conf]').forEach(li => li.onclick = () => { E.confPD = li.dataset.conf; E.voltarPara = 'inicio'; ir('confpd'); });
+  $('#tela').querySelectorAll('[data-dia-print]').forEach(b => b.onclick = () => { E.confDiaAp = b.dataset.diaPrint; ir('confdia'); });
+}
+
+/* 0.9.6: ADMIN baixa/imprime de uma vez todas as PDs do dia que estão na nuvem (ou só as de um apontador) */
+function telaConfDia() {
+  const ap = E.confDiaAp || '';
+  const pds = [...E.conf.values()].filter(p => p.data === E.data && (!ap || (p.apontador?.nome || '—') === ap))
+    .sort((a, b) => norm(a.encarregado).localeCompare(norm(b.encarregado)));
+  if (!pds.length) { ir('inicio'); return; }
+  $('#titulo').textContent = `PDs de ${br(E.data)}`; $('#subtitulo').textContent = `${pds.length} PD(s)${ap ? ' · ' + ap : ' · todas'}`;
+  const ruins = pds.filter(p => !p._confere);
+  $('#tela').innerHTML = `<div class="sem-print card"><p><b>Toque em IMPRIMIR</b>: escolha a impressora da obra ou “Salvar como PDF” (sai um arquivo só com as ${pds.length}).</p>
+    <p class="mini">Na janela de impressão: papel A4, retrato, margens “Nenhuma”. Ordem: por encarregado.</p>
+    ${ruins.length ? `<div class="alerta BLOQUEIA">⛔ Código NÃO confere em: ${ruins.map(p => esc(p.encarregado)).join(', ')}.</div>` : ''}
+    <ul class="mini">${pds.map(p => `<li>${esc(p.encarregado)} – ${esc(p.numero)} v${esc(p.versao)}</li>`).join('')}</ul>
+    <button class="bt prim grande" id="btPrintDia">IMPRIMIR / SALVAR PDF (${pds.length})</button></div>
+    <div id="folhas">${pds.map(p => Impressao.folhasPD(p, { url: urlVerificar(p), listas: E.listas })).join('')}</div>`;
+  $('#btPrintDia').onclick = async () => {
+    for (const p of pds) await registrar('imprimir', { ...refPD(p), detalhe: 'lote do dia (ADMIN)' + (ap ? ' – ' + ap : '') });
+    window.print();
+  };
 }
 
 function telaConfPD() {
